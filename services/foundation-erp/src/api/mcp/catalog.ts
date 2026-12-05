@@ -1,6 +1,6 @@
 export interface McpFunctionDef {
   name: string;
-  domain: "o2c" | "p2p" | "r2r" | "h2r" | "inv" | "bom" | "proj";
+  domain: "o2c" | "p2p" | "r2r" | "h2r" | "inv" | "bom" | "proj" | "tax" | "itr" | "sys";
   description: string;
   entity?: string; // e.g., "Customer", "PurchaseOrder", "Employee"
   action?: string; // e.g., "create", "activate", "approve"
@@ -8,6 +8,12 @@ export interface McpFunctionDef {
     type: "object";
     required?: string[];
     properties?: Record<string, { type?: string; enum?: string[]; description?: string; "x-lookup"?: string }>;
+  };
+  outputSchema?: {
+    type?: string;
+    description?: string;
+    oneOf?: Array<{ type: string; additionalProperties?: boolean; items?: Record<string, unknown> }>;
+    additionalProperties?: boolean;
   };
   riskLevel?: "Low" | "Medium" | "High";
   governanceTag?: string; // e.g., "O2C.Customer.Create" or "P2P.PO.Approve"
@@ -36,6 +42,9 @@ export const mcpCatalog: McpFunctionDef[] = [
       }
     }
   },
+  { name: "o2c_create_contract", domain: "o2c", entity: "Contract", action: "create", description: "Create a service contract with its first Draft version", riskLevel: "Medium", governanceTag: "O2C.Contract.Create" },
+  { name: "o2c_amend_contract", domain: "o2c", entity: "Contract", action: "amend", description: "Create a new Draft amendment version of a contract", riskLevel: "Medium", governanceTag: "O2C.Contract.Amend" },
+  { name: "o2c_approve_contract", domain: "o2c", entity: "Contract", action: "approve", description: "Approve a Draft contract version (governed by value tier and risk)", riskLevel: "High", governanceTag: "O2C.Contract.Approve" },
   { name: "o2c_add_quote_line", domain: "o2c", entity: "Quote", action: "addLine", description: "Add a line item to a quote", riskLevel: "Low", governanceTag: "O2C.Quote.AddLine" },
   { name: "o2c_send_quote", domain: "o2c", entity: "Quote", action: "send", description: "Send a Draft quote to the customer", riskLevel: "Low", governanceTag: "O2C.Quote.Send" },
   { name: "o2c_accept_quote", domain: "o2c", entity: "Quote", action: "accept", description: "Accept a Sent quote", riskLevel: "Low", governanceTag: "O2C.Quote.Accept" },
@@ -81,6 +90,27 @@ export const mcpCatalog: McpFunctionDef[] = [
       }
     }
   },
+  {
+    name: "p2p_add_requisition_line",
+    domain: "p2p",
+    entity: "Requisition",
+    action: "addLine",
+    description: "Add a line to a Draft requisition",
+    riskLevel: "Low",
+    governanceTag: "P2P.Requisition.AddLine",
+    inputSchema: {
+      type: "object",
+      required: ["requisitionId", "description", "quantity", "unitPrice"],
+      properties: {
+        requisitionId: { type: "string", description: "Draft requisition id", "x-lookup": "query/p2p_requisition" },
+        description: { type: "string", description: "Line description" },
+        quantity: { type: "number", description: "Quantity (> 0)" },
+        unitPrice: { type: "number", description: "Unit price (>= 0)" },
+        taxCodeId: { type: "string", description: "Optional tax code", "x-lookup": "query/tax_code" },
+        countryCode: { type: "string", description: "Optional ISO-3166 alpha-2 country for tax determination" }
+      }
+    }
+  },
   { name: "p2p_submit_requisition", domain: "p2p", entity: "Requisition", action: "submit", description: "Submit a Draft requisition for approval", riskLevel: "Low", governanceTag: "P2P.Requisition.Submit" },
   { name: "p2p_approve_requisition", domain: "p2p", entity: "Requisition", action: "approve", description: "Approve a Submitted requisition", riskLevel: "Medium", governanceTag: "P2P.Requisition.Approve" },
   { name: "p2p_reject_requisition", domain: "p2p", entity: "Requisition", action: "reject", description: "Reject a Submitted requisition", riskLevel: "Low", governanceTag: "P2P.Requisition.Reject" },
@@ -89,6 +119,25 @@ export const mcpCatalog: McpFunctionDef[] = [
   { name: "p2p_create_supplier", domain: "p2p", entity: "Supplier", action: "create", description: "Create a supplier in Draft state", riskLevel: "Low", governanceTag: "P2P.Supplier.Create" },
   { name: "p2p_activate_supplier", domain: "p2p", entity: "Supplier", action: "activate", description: "Activate a Draft supplier", riskLevel: "Medium", governanceTag: "P2P.Supplier.Activate" },
   { name: "p2p_suspend_supplier", domain: "p2p", entity: "Supplier", action: "suspend", description: "Suspend an Active supplier", riskLevel: "High", governanceTag: "P2P.Supplier.Suspend" },
+  {
+    name: "p2p_add_po_line",
+    domain: "p2p",
+    entity: "PurchaseOrder",
+    action: "addLine",
+    description: "Add a line to a Draft purchase order",
+    riskLevel: "Low",
+    governanceTag: "P2P.PurchaseOrder.AddLine",
+    inputSchema: {
+      type: "object",
+      required: ["poId", "description", "quantity", "unitPrice"],
+      properties: {
+        poId: { type: "string", description: "Draft purchase order id", "x-lookup": "query/p2p_purchase_order" },
+        description: { type: "string", description: "Line description" },
+        quantity: { type: "number", description: "Quantity (> 0)" },
+        unitPrice: { type: "number", description: "Unit price (>= 0)" }
+      }
+    }
+  },
   { name: "p2p_create_po", domain: "p2p", entity: "PurchaseOrder", action: "create", description: "Create a purchase order in Draft state", riskLevel: "Low", governanceTag: "P2P.PO.Create" },
   { name: "p2p_approve_po", domain: "p2p", entity: "PurchaseOrder", action: "approve", description: "Approve a Draft purchase order", riskLevel: "High", governanceTag: "P2P.PO.Approve" },
   { name: "p2p_send_po", domain: "p2p", entity: "PurchaseOrder", action: "send", description: "Send an Approved purchase order to the supplier", riskLevel: "Medium", governanceTag: "P2P.PO.Send" },

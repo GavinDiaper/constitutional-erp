@@ -1313,6 +1313,106 @@ test("Projects API requires service contracts and WBS for Service projects", asy
   assert.equal(created.body.data.wbsId, `WBS-SVC-${unique}`);
 });
 
+test("Contract approval is tier-gated by value and SoW seeds Service project stages", async () => {
+  const headers = authHeaders();
+  const unique = Date.now();
+
+  const customer = await request(app)
+    .post("/api/v1/o2c/customers")
+    .set(headers)
+    .send({ customerName: `SoW Customer ${unique}` })
+    .expect(201);
+
+  const overBudget = await request(app)
+    .post("/api/v1/o2c/contracts")
+    .set(headers)
+    .send({
+      customerId: customer.body.customer_id,
+      name: "Over allocated",
+      version: {
+        contractValue: 1000,
+        currencyCode: "USD",
+        effectiveFrom: "2026-01-01",
+        sowSnapshot: { deliverables: [{ name: "A", amount: 800 }, { name: "B", amount: 400 }] }
+      }
+    })
+    .expect(400);
+  assert.match(overBudget.body.detail, /exceed the contract value/i);
+
+  const contract = await request(app)
+    .post("/api/v1/o2c/contracts")
+    .set(headers)
+    .send({
+      customerId: customer.body.customer_id,
+      name: `SoW Contract ${unique}`,
+      version: {
+        contractValue: 50000,
+        currencyCode: "USD",
+        effectiveFrom: "2026-01-01",
+        sowSnapshot: {
+          deliverables: [{ name: "Discovery", amount: 20000 }, { name: "Build", amount: 30000 }]
+        }
+      }
+    })
+    .expect(201);
+  const contractId = contract.body.data.contract_id;
+
+  const lowTier = { ...headers, "x-actor-type": "user", "x-actor-id": "junior", "x-actor-tier": "2" };
+  const denied = await request(app)
+    .post(`/api/v1/o2c/contracts/${contractId}/versions/1/approve`)
+    .set(lowTier)
+    .expect(403);
+  assert.match(denied.body.detail, /insufficient authority/i);
+
+  const detail = await request(app).get(`/api/v1/o2c/contracts/${contractId}`).set(headers).expect(200);
+  assert.equal(detail.body.data.versions[0].approval_governance.requiredTier, 3);
+
+  await request(app)
+    .post(`/api/v1/o2c/contracts/${contractId}/versions/1/approve`)
+    .set({ ...lowTier, "x-actor-id": "senior", "x-actor-tier": "3" })
+    .expect(200);
+
+  const organization = await request(app)
+    .post("/api/v1/inv/organizations")
+    .set(headers)
+    .send({ name: `SoW Org ${unique}` })
+    .expect(201);
+  const employee = await request(app)
+    .post("/api/v1/h2r/employees")
+    .set(headers)
+    .send({ name: `SoW PM ${unique}`, email: `sow.pm.${unique}@example.com` })
+    .expect(201);
+
+  const project = await request(app)
+    .post("/api/v1/projects")
+    .set(headers)
+    .send({
+      name: "SoW Seeded Project",
+      projectType: "Service",
+      customerId: customer.body.customer_id,
+      contractId,
+      wbsId: `WBS-SOW-${unique}`,
+      budgetAmount: 5000,
+      defaultWIPAccountId: "SYS-120-ASSET-INVENTORY",
+      defaultCloseAccountId: "SYS-500-EXP-COGS",
+      startDate: "2026-01-01",
+      projectManagerId: employee.body.employee_id,
+      organizationId: organization.body.organization_id,
+    })
+    .expect(201);
+  const projectId = project.body.data.projectId;
+
+  const wbs = await request(app).get(`/api/v1/projects/${projectId}/wbs-elements`).set(headers).expect(200);
+  const names = (wbs.body.data ?? wbs.body).map((w: any) => w.name);
+  assert.ok(names.includes("Discovery") && names.includes("Build"));
+
+  const milestones = await request(app).get(`/api/v1/projects/${projectId}/milestones`).set(headers).expect(200);
+  assert.deepEqual(
+    milestones.body.data.map((m: any) => [m.name, m.billingAmount]).sort(),
+    [["Build", 30000], ["Discovery", 20000]]
+  );
+});
+
 test("O2C contracts retain immutable SOW versions through amendment approval", async () => {
   const headers = authHeaders();
   const contract = await createApprovedContract(headers, `CON-VERSION-${Date.now()}`, 10000);
@@ -4169,4 +4269,75 @@ test("Internal trade lifecycle: Draft → Released → Approved", async () => {
     .set(headers)
     .expect(200);
   assert.ok(list.body.data.some((t: { tradeId: string }) => t.tradeId === tradeId));
+});
+
+test("Mesh-asserted actors are trusted for contracts; unsigned writes are refused once a secret is set", async () => {
+  const { createHmac } = await import("node:crypto");
+  const headers = authHeaders();
+  const unique = Date.now();
+  const secret = "test-mesh-secret";
+  const sign = (id: string, tier: string, ts = String(Date.now()), governance = "") => ({
+    "x-actor-type": "user",
+    "x-actor-id": id,
+    "x-actor-tier": tier,
+    "x-mesh-actor-ts": ts,
+    ...(governance ? { "x-mesh-governance": governance } : {}),
+    "x-mesh-actor-sig": createHmac("sha256", secret).update(`${id}|${tier}|${ts}|${governance}`).digest("hex")
+  });
+
+  const customer = await request(app)
+    .post("/api/v1/o2c/customers")
+    .set(headers)
+    .send({ customerName: `Mesh Customer ${unique}` })
+    .expect(201);
+
+  process.env.MESH_ASSERTION_SECRET = secret;
+  try {
+    await request(app)
+      .post("/api/v1/o2c/contracts")
+      .set(headers)
+      .send({ customerId: customer.body.customer_id, name: "Unsigned", version: { contractValue: 500000, currencyCode: "USD", effectiveFrom: "2026-01-01" } })
+      .expect(401);
+
+    await request(app)
+      .post("/api/v1/o2c/contracts")
+      .set({ ...headers, ...sign("creator", "1", String(Date.now() - 3_600_000)) })
+      .send({ customerId: customer.body.customer_id, name: "Stale", version: { contractValue: 500000, currencyCode: "USD", effectiveFrom: "2026-01-01" } })
+      .expect(401);
+
+    const created = await request(app)
+      .post("/api/v1/o2c/contracts")
+      .set({ ...headers, ...sign("creator", "1") })
+      .send({ customerId: customer.body.customer_id, name: `Mesh Contract ${unique}`, version: { contractValue: 500000, currencyCode: "USD", effectiveFrom: "2026-01-01" } })
+      .expect(201);
+    const contractId = created.body.data.contract_id;
+
+    const detail = await request(app).get(`/api/v1/o2c/contracts/${contractId}`).set(headers).expect(200);
+    assert.ok(detail.body.data._links.approve);
+
+    // Foundation does not second-guess the Mesh: a Mesh-asserted actor is not re-tier-checked here.
+    const governance = Buffer.from(JSON.stringify({ outcome: "approved", approvalTaskId: "TASK-X", riskLevel: "High" })).toString("base64url");
+    await request(app)
+      .post(`/api/v1/o2c/contracts/${contractId}/approve`)
+      .set({ ...headers, ...sign("approver", "2", String(Date.now()), governance) })
+      .expect(200);
+
+    // The Mesh-signed governance decision is persisted on the event.
+    const { db } = await import("../src/db/connection");
+    const rows = db.prepare("SELECT governance_json, actor FROM event WHERE actor LIKE '%\"approver\"%' AND governance_json LIKE '%TASK-X%'").all() as Array<{ governance_json: string; actor: string }>;
+    assert.ok(rows.length > 0);
+    assert.ok(!rows[0].actor.includes("meshGovernance"));
+
+    // A tampered governance header invalidates the signature.
+    await request(app)
+      .post(`/api/v1/o2c/contracts/${contractId}/approve`)
+      .set({ ...headers, ...sign("approver", "2", String(Date.now()), governance), "x-mesh-governance": Buffer.from("{}").toString("base64url") })
+      .expect(401);
+
+    // Other governed writes are also Mesh-only.
+    await request(app).post("/api/v1/inv/movements").set(headers).send({}).expect(401);
+    await request(app).post("/api/v1/h2r/employee-cost-rates").set(headers).send({}).expect(401);
+  } finally {
+    delete process.env.MESH_ASSERTION_SECRET;
+  }
 });

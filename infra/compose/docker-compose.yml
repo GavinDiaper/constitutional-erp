@@ -8,6 +8,8 @@ services:
     environment:
       DATABASE_PATH: /data/foundation.db
       INTERNAL_ALLOWLIST: ${FOUNDATION_INTERNAL_ALLOWLIST:-127.0.0.1,::1,172.16.0.0/12}
+      AUTHORITY_ENGINE_URL: http://authority-engine:4001
+      GOVERNANCE_ENGINE_URL: http://governance-engine:4002
     ports:
       - "${FOUNDATION_PORT:-3000}:3000"
     volumes:
@@ -180,6 +182,13 @@ services:
       AUTHORITY_ENGINE_URL: http://authority-engine:4001
       GOVERNANCE_ENGINE_URL: http://governance-engine:4002
       EVENT_PROCESSOR_URL: http://event-processor:4004
+      LLM_PROVIDER: ${NAVIGATOR_LLM_PROVIDER:-deterministic}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-navigator-llm}
+      OLLAMA_MAX_TOKENS: ${OLLAMA_MAX_TOKENS:-512}
+      OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-180000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - process-graph
       - mesh-gateway
