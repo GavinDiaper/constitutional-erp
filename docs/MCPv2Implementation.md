@@ -12,7 +12,7 @@ Status: approved design, not yet implemented. Supersedes the ad-hoc MCP catalog/
 | Hypermedia `links` with `mcpFunction` and `governance.{riskLevel, requiredTier}` | `services/foundation-erp/src/api/hypermedia/*.routes.ts` | State-valid next steps exist, but the required tier is static and never compared to the caller. |
 | Authority engine: `/authority/check`, `/eligible-approvers` | `services/authority-engine` | Not wired into next-step discovery. |
 | Governance engine: `/governance/evaluate` (EXECUTE / REQUEST_APPROVAL / REJECT) | `services/governance-engine` | Not wired into discovery. |
-| Navigator `nextSteps`, `rank`, `actions`, and approvals | `services/navigator-ai/src/services/navigatorService.ts` | Approval APIs and persistence exist, but MCP proposals are not integrated. Approval resolution currently replays Navigator actions, not exact MCP tool calls. |
+| Navigator `nextSteps`, `rank`, `actions` | `services/navigator-ai/src/services/navigatorService.ts` | Lives in navigator-ai with a hard-coded `nextStepPlaybook`. The MCP layer should own this. |
 
 The hypermedia links already map each next step to an MCP function and a governance tier. This design promotes them into the MCP contract and adds authority-aware evaluation.
 
@@ -20,9 +20,9 @@ The hypermedia links already map each next step to an MCP function and a governa
 
 1. **One source of truth.** Each function is a single registry entry (schema, handler, read/write flag, risk, governance tag). Catalog and dispatcher are generated from it.
 2. **The model proposes, the server decides.** Every call runs the same authority and governance gates regardless of caller.
-3. **Reads are free, writes are gated.** The model may loop over reads. Low-risk writes may execute only when policy allows; every write requiring human confirmation uses the Navigator approval workflow.
+3. **Reads are free, writes are gated.** The model may loop over reads. Writes return `PROPOSED` unless low-risk and policy allows, or a human has confirmed.
 4. **Names in, IDs out.** Only `find_*` read tools resolve names. Write tools take IDs only.
-5. **Standard protocol.** Add stateless Streamable HTTP MCP (`initialize`, `tools/list`, `tools/call`) alongside the existing REST surface. The endpoint returns JSON responses; it does not create sessions or SSE streams.
+5. **Standard protocol.** Add JSON-RPC MCP (`tools/list`, `tools/call`) alongside the existing REST surface.
 
 ## 3. Architecture
 
@@ -33,14 +33,11 @@ AI layer (later) ──tools/list, tools/call──► MCP Gateway (foundation-e
                                               ├─ Next-steps resolver ─► PGE links + state guards
                                               │                      ─► Authority engine (tier/eligibility)
                                               │                      ─► Governance engine (mode)
-                                              ├─ Write tools ─► gate (authority + governance)
-                                              │                  ├─ direct low-risk execution ─► domain service
-                                              │                  └─ Navigator approval request
-                                              │                         └─ approved proposal callback ─► MCP executor
+                                              ├─ Write tools ─► gate (authority + governance) ─► domain service
                                               └─ Audit: event log + governance_decision_log
 ```
 
-Location decisions: the gateway and all MCP tool execution stay in foundation-erp. Navigator owns approval records, approver workflow, and approval resolution; it does not execute MCP tools. Approved MCP proposals are handed back to the foundation-erp executor through an authenticated, retryable, idempotent internal integration. The integration hub remains a thin catalog proxy.
+Location decision: the gateway stays in foundation-erp (data and services live there). navigator-ai and the integration hub call it; no second copy.
 
 ## 4. Registry contract
 
@@ -103,9 +100,22 @@ The whitelist is stored **in code, in one module**: `services/foundation-erp/src
 - **Other services:** authority-engine and governance-engine keep their own `/query` whitelists in their own databases. The gateway reads them through their HTTP APIs (`authority_*` and `gov_*` tools), not by sharing the registry.
 - **Changing it:** add or edit an entry in `readModel.ts`; the tools appear in `tools/list` automatically.
 
-### 5.2 Verified implementation status
+### 5.2 Phase 1 as built
 
-The current source still has the legacy catalog and `switch` dispatcher. There is no `readModel.ts`, generated read-tool registry, MCP JSON-RPC endpoint, or MCP-specific test file in the foundation-erp test directory. Treat Phases 0-5 below as implementation work, not completed features. Existing Navigator approval storage and routes are reusable foundations, but they currently store and execute Navigator actions; they do not preserve or execute immutable MCP tool proposals.
+- `readModel.ts` is a static per-table config validated against the live schema (`validateReadModel()`, covered by `test/mcp-read-tools.test.ts`). `intentionallyExcluded` is currently empty.
+- About 35 tables that were not previously in `/query` (contracts, timesheets, proj_task, tax, itr, inv lot/serial/bin, sys tables and others) are now whitelisted, so `/query` is widened as well as MCP.
+- `h2r_employee.email` is excluded from all read output as PII.
+- Tool names: `<domain>_get_<entity>`, `_list_<plural>`, `_find_<entity>`, `_describe_<entity>`. If the name already exists in the legacy catalog, the existing tool is kept. Tables without a PK (views) get list and describe only.
+- New domains `tax`, `itr` and `sys` exist for read tools. Mesh gateway governance does not yet know them, so reads must be exempted in Phase 4/5.
+- Cross-cutting: `erp_list_tables`, `erp_get_history`, `authority_get_profile`, `authority_list_eligible_approvers`, `gov_get_parameters`. The authority and governance tools call the engines over HTTP (`AUTHORITY_ENGINE_URL`, `GOVERNANCE_ENGINE_URL`) and return 503 when unconfigured.
+- `erp_get_approvals` is deferred to the next-steps phase, because approvals live in navigator-ai and mesh-gateway.
+
+### 5.3 Phase 2 write contracts
+
+- Every catalog write tool is enriched by `writeContracts.ts` with a Zod input schema and JSON Schema metadata. Required identifiers and fields are validated before handler dispatch; numeric inputs are type/range checked and known enums are constrained.
+- Stateful operations carry a table/key/state-column guard. `/invoke` returns 404 for a missing entity and 409 when the current state is not in the tool's allowed `from` states. The guard reads only whitelisted static table/column metadata; domain services remain the final transition authority.
+- Every write exposes an output schema. Since service projections differ and are not yet normalized, the initial schema describes an open object rather than claiming a false per-entity shape; result validation/normalization remains future work.
+- The legacy `switch` has been replaced with named handler entries bound directly to each registry definition. Those handlers call the existing domain services, preserving their transaction and business-rule behavior.
 
 ## 6. Next-steps tools
 
@@ -130,7 +140,7 @@ Pipeline per candidate tool:
 1. **State guard** from the registry `stateGuard`, cross-checked with PGE transition links. Mismatch gives `BLOCKED_STATE` with a reason (blocked steps stay in the response so the model can explain).
 2. **Authority**: `/authority/check` with the real actor, action, domain and context (amount, risk). The static hypermedia `requiredTier` is only a fallback.
 3. **Governance**: `/governance/evaluate`. EXECUTE gives `AVAILABLE`; REQUEST_APPROVAL gives `NEEDS_APPROVAL` plus `eligibleApprovers`; REJECT gives `BLOCKED_AUTHORITY`.
-4. **Input hints**: pre-fill IDs from the entity; for child-creating actions return required fields from the schema. `eligibleApprovers` is advisory discovery data; Navigator must independently validate and assign approvers when a request is created.
+4. **Input hints**: pre-fill IDs from the entity; for child-creating actions return required fields from the schema.
 
 Also: `erp_get_available_creates(domain)` (creatable entities and prerequisites, replacing `nextStepPlaybook`) and `erp_get_my_work()` (pending approvals the actor can resolve).
 
@@ -140,62 +150,54 @@ Ranking: the MCP layer returns facts; ranking belongs to the new AI layer.
 
 Loop (in the AI layer): `model -> tool_call -> POST /invoke (or tools/call) -> result -> model`, max ~8 steps per turn.
 
-Inside `/invoke` and `tools/call` for writes:
+Inside `/invoke` for writes:
 1. Validate input against the zod schema (400 with `fieldErrors` the model can use to retry).
 2. Check the state guard.
 3. Run authority and governance.
-4. If policy allows a low-risk `EXECUTE` without human confirmation, run the registered handler. Any write requiring human confirmation—including governance `REQUEST_APPROVAL` and risk-policy confirmation—creates a Navigator approval request and returns `PROPOSED` with its `approvalRequestId`. There is no separate `confirmToken` flow.
-5. `REJECT` returns the authority/governance reasons. An approval does not itself execute a tool inside Navigator.
-6. On approval, Navigator hands the immutable proposal to an authenticated foundation-erp executor. Foundation re-validates the schema, state, authority, and governance, then executes the exact approved tool/input at most once using the proposal idempotency key.
-7. Audit the request, approver decision, execution outcome, requester, and approver (`governance_decision_log`, Navigator events, and a domain event with `viaMcp: true`).
+4. EXECUTE with Low risk runs the handler. Medium/High (or no confirmation) returns `{status: "PROPOSED", preview, confirmToken}`. The token is issued by a human action in the UI, never by the model. Low-risk calls auto-confirm.
+5. REQUEST_APPROVAL creates an approval request via the existing Navigator approvals flow. REJECT returns reasons.
+6. Audit everything (`governance_decision_log` plus a domain event with actor and `viaMcp: true`).
 
 Additions: `dryRun` (gates only, returns preview) and `idempotencyKey` (safe retries). Errors are structured: `{code, message, fieldErrors[], hint}`.
 
 The actor always comes from the authenticated request (`req.actor`), never from tool arguments.
 
-Navigator approval records for MCP must persist an immutable, validated proposal: tool name, canonical input, requester, domain/entity/resource, risk/context, governance/authority decision snapshot, schema/contract version, and proposal hash. Approval resolution must derive the approver from authenticated identity, verify eligibility/assignment, and never accept an arbitrary `actorId` from a request body. MCP approvals must be distinguishable from existing Navigator-action approvals; the latter retain their current execution path.
-
 ## 8. Protocol surface
 
 - Keep `GET /functions` and `POST /invoke` for the UI and hub.
-- Add a stateless Streamable HTTP endpoint at `/api/v1/mcp/rpc` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`). POST requests use JSON responses; GET returns 405, and the server does not issue session IDs or SSE streams.
+- Add `POST /api/v1/mcp/rpc` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`).
 - `tools/list` accepts `?domain=` and `?entity=` so the AI layer can load 10-15 tools per turn (important for small local models).
 - The integration hub's `mcpCatalog.ts` stays a thin proxy.
-- Validate `Origin`, required `Accept`/`Content-Type` headers, JSON-RPC request/notification shapes, and authentication. Accepted notifications/responses receive 202 with an empty body.
 
 ## 9. Security
 
-- Writes always pass authority/governance gates; reads are domain-scoped.
+- Writes always gated; reads domain-scoped.
 - Per-actor rate limits and row caps.
-- Tool results are data, never instructions. Human confirmation is a Navigator approval, not a model-issued token or model assertion.
-- Navigator approval must preserve exact MCP input, bind the decision to authenticated eligible approvers, and hand execution back to foundation-erp with retry-safe idempotency.
+- Tool results are data, never instructions. Writes require server-side confirmation and cannot be talked past.
 - Tests assert a low-tier actor can never reach `AVAILABLE` on a higher-tier action.
 
 ## 10. Implementation plan
 
 | Phase | Deliverable | Exit criteria |
 |---|---|---|
-| 0. Registry foundation | Add the typed registry, Zod-to-JSON-Schema conversion, handler mapping, and drift tests. Migrate existing tools incrementally while retaining `/functions` and `/invoke`. | Every existing catalog tool has one schema and handler; hypermedia references resolve; existing `/invoke` behavior and tests remain green. |
-| 1. Read model and tools | Add the centralized read-model registry and generated read tools for every intentionally MCP-exposed table in every supported domain. Reuse the whitelist in `/query` without silently widening its exposure. Deliver H2R first, then P2P/O2C, R2R, INV, BOM, PROJ, TAX/ITR/SYS as table metadata and read policy permit. | Schema validation and coverage tests pass; reads are parameterized, capped, and exclude PII/secrets; ambiguous find results return candidates without guessing. |
-| 2. Write contracts | Add input/output schemas and state guards to all write tools; migrate handler bindings domain by domain out of the `switch`. | No write tool lacks a contract; invalid inputs and states fail before handler dispatch; domain-service transaction/business rules are preserved. |
-| 3. Next steps | Add next-step, available-create, and actor-work tools from registry metadata, state guards, hypermedia links, and authority/governance evaluation. | Table-driven state x authority tests pass; eligibility shown in discovery is rechecked at execution and by Navigator before assignment. |
-| 4. Navigator approval integration | Add MCP-specific approval records/proposal metadata, actor-bound approver assignment and resolution, and a durable authenticated handoff to a Foundation MCP executor. Keep existing Navigator action approvals on their current path. Use one Navigator approval flow for all human confirmation; retire `confirmToken`. Revalidate exact input/state/policy and use idempotent execution. | Approver identity cannot be spoofed; approved tool/input is immutable; requester and approver are separately audited; approval and retries execute the tool at most once; failed execution is observable and recoverable. |
-| 5. MCP protocol | Add stateless Streamable HTTP JSON-RPC at `/api/v1/mcp/rpc`, with `initialize`, filtered `tools/list`, and `tools/call`; no session or SSE support. | Protocol tests cover headers, Origin, notifications, errors, authentication, and a standard client can list/call tools. |
-| 6. Hardening and evaluation | Add rate limits, row/tool budgets, audit review, and a bounded model-loop harness for representative read, proposal, approval, and rejection scenarios. | Security and behavior tests pass; agreed evaluation threshold is met before the AI layer depends on MCP v2. |
-| 7. Documentation | Update Foundation ERP and Navigator architecture/integration docs and this implementation record from verified behavior. | Docs match the shipped contracts and rollout path. |
+| 0. Foundation | Registry type, zod to JSON Schema, catalog and dispatcher generated from registry, drift test. | `/invoke` behaviour unchanged; existing tests pass. |
+| 1. Reads | **Scope: read access to every whitelisted table in every domain** (o2c, p2p, r2r, h2r, inv, bom, proj, tax, and the governance/navigation tables the query API exposes), not just name lookup. Each whitelisted table, including H2R positions, assignments, credentials and authority rules, gets get/list/find/describe tools generated from the `query.routes.ts` table map plus per-entity config (label column, filterable columns, state column). Delivery order is only a sequencing choice: H2R first (it unblocks name-to-ID), then P2P and O2C, then R2R, INV, BOM, PROJ, TAX. Cross-cutting history, approvals and authority-profile tools. | Every whitelisted table is reachable by get/list/find/describe tools. A coverage test fails if a whitelisted table has no read tools. Ambiguous names return candidates. |
+| 2. Write schemas | `inputSchema`, `stateGuard`, `outputSchema` for all write functions, migrated domain by domain from the `switch`. | No write function without a schema; contract test green; business handlers no longer depend on the legacy switch. |
+| 3. Next-steps | `erp_get_next_steps`, `erp_get_available_creates`, `erp_get_my_work`. | Table-driven tests of entity state x actor tier, incl. requisition approve / add-lines. |
+| 4. Gated writes | Authority and governance gate in `/invoke`; PROPOSED/confirm token, dryRun, idempotency, approval-request integration. | Low-tier actor blocked; medium-risk returns preview; confirmed call executes exactly once. |
+| 5. Protocol | JSON-RPC endpoint, `tools/list` filters, per-domain tool budget. | A standard MCP client can list and call tools. |
+| 6. Hardening and eval | Rate limits, audit review, error-shape polish, loop harness against Ollama (Qwen 3B/7B) with scenarios: "assign Alice to Analyst", "approve REQ-12", "what can I do with this PO?". | Agreed pass-rate before the new AI layer starts. |
+| 7. Docs | Update `FoundationERP v2 - Design.md` and `NavigatorLocalLLM.md`. | |
 
-Phases 0-5 are the core MCP and approval integration. Phase 6 hardens and evaluates it; Phase 7 records the verified design.
+Phases 0-4 are the core; 5-6 make it consumable by the AI layer.
 
 ## 11. Decisions (agreed)
 
 1. Gateway lives in foundation-erp; other services call it.
 2. Only `find_*` tools resolve names; writes are ID-only.
-3. Foundation ERP owns MCP write execution; Navigator owns MCP approval records and human resolution.
-4. All writes requiring human confirmation use Navigator Approvals. Low-risk writes execute automatically only when authority, governance, and risk policy allow; no separate confirmation token.
-5. Approved MCP proposals are immutable and execute only through the Foundation MCP executor. Navigator's existing action approvals remain compatible and keep their current path.
-6. The MCP HTTP endpoint is stateless Streamable HTTP with JSON responses; sessions and SSE are out of scope.
-7. MCP returns facts; ranking is done by the new AI layer.
-8. Reads are restricted at domain level initially; finer rules later.
+3. Confirmation: auto-confirm for Low risk; UI-issued token for Medium/High.
+4. MCP returns facts; ranking is done by the new AI layer.
+5. Reads restricted at domain level initially; finer rules later.
 
 ## 12. Risks
 
@@ -203,8 +205,3 @@ Phases 0-5 are the core MCP and approval integration. Phase 6 hardens and evalua
 - Small local models may choose tools poorly when many are offered; mitigated by `tools/list` filters and `describe_*` tools.
 - Authority and governance calls add latency to next-steps; batch per entity and cache per request.
 - Static hypermedia `requiredTier` values may disagree with the authority engine; the engine becomes the source of truth and static values are removed after Phase 3.
-- Navigator's current post-approval executor rebuilds Navigator actions and may derive payloads from notes; MCP approval handling must bypass that path and execute the stored, validated tool input in Foundation ERP.
-- Navigator approval routes currently accept resolver `actorId` in the request body and do not persist approver assignments; MCP approval work must bind identity to authenticated context and check eligible approvers before approval/rejection/escalation.
-- Navigator and Foundation ERP have separate databases. Use a durable, retryable approval-to-execution handoff and a Foundation idempotency record so an outage or lost response cannot create duplicate writes.
-- MCP tool/schema changes while a proposal is pending can make approved input stale. Persist the contract version/hash, revalidate at execution, and expose stale/failed proposals for resolution rather than silently translating them.
-- Read-model expansion can expose data through both MCP and `/query`; registry migration must preserve explicit exclusions and prevent accidental widening.
