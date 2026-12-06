@@ -23,7 +23,7 @@ const proposalResultSchema = z.object({
   }).strict(),
   requiredTier: z.number().int().min(1).max(5)
 }).strict();
-const employeeLookupInputSchema = z.object({
+const lookupInputSchema = z.object({
   text: z.string().min(1), limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const myWorkInputSchema = z.object({
@@ -66,8 +66,8 @@ const nextStepsResultSchema = z.object({
     (step.availability === "NEEDS_APPROVAL" ? step.eligibleApprovers.length > 0
       : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
 });
-const employeeLookupResultSchema = z.object({
-  table: z.literal("h2r_employee"),
+const lookupResultSchema = z.object({
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -89,12 +89,18 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
     }
     return proposal.data;
   }
-  if (invocation.functionName === "h2r_find_employee") {
-    const search = employeeLookupInputSchema.safeParse(invocation.input);
-    const lookup = employeeLookupResultSchema.safeParse(value);
-    if (!search.success || !lookup.success || lookup.data.query !== search.data.text ||
+  if (invocation.functionName === "h2r_find_employee" || invocation.functionName === "p2p_find_supplier" ||
+      invocation.functionName === "o2c_find_customer") {
+    const search = lookupInputSchema.safeParse(invocation.input);
+    const lookup = lookupResultSchema.safeParse(value);
+    const table = {
+      h2r_find_employee: "h2r_employee",
+      p2p_find_supplier: "p2p_supplier",
+      o2c_find_customer: "o2c_customer"
+    }[invocation.functionName];
+    if (!search.success || !lookup.success || lookup.data.table !== table || lookup.data.query !== search.data.text ||
         lookup.data.candidates.length > (search.data.limit ?? 10)) {
-      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid employee lookup");
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid lookup");
     }
     return lookup.data;
   }
@@ -183,6 +189,8 @@ const rpcToolDomains = {
   h2r_activate_assignment: ["h2r", "Assignment"],
   h2r_find_position: ["h2r", "Position"],
   h2r_find_employee: ["h2r", "Employee"],
+  p2p_find_supplier: ["p2p", "Supplier"],
+  o2c_find_customer: ["o2c", "Customer"],
   erp_get_my_work: ["sys", "Approval"],
   erp_get_next_steps: ["sys", "NextSteps"]
 } as const;
@@ -206,9 +214,9 @@ function validateRpcResponse(
   } else if (request.method === "tools/list") {
     const catalog = z.object({
       tools: z.array(z.object({
-        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "erp_get_my_work", "erp_get_next_steps"]),
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "erp_get_my_work", "erp_get_next_steps"]),
         description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
-      }).strict()).max(5)
+      }).strict()).max(7)
     }).strict().safeParse(parsed.data.result);
     if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
         catalog.data.tools.some((tool) => {

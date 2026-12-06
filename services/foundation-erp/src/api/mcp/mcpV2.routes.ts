@@ -9,6 +9,7 @@ import { previewAssignmentActivation } from "./assignmentPreview";
 import { proposeAssignmentActivation } from "./assignmentProposal";
 import { getMyWork, myWorkInputSchema } from "./myWork";
 import { getAssignmentNextSteps, nextStepsInputSchema } from "./nextSteps";
+import { findBusinessPartnerForMcpV2 } from "./readTools";
 
 const requestSchema = z.object({
   functionName: z.string().min(1),
@@ -23,12 +24,12 @@ const authoritySchema = z.object({
   requiredTier: z.number().int().min(0).max(5)
 });
 
-const employeeLookupInputSchema = z.object({
+const lookupInputSchema = z.object({
   text: z.string().min(1),
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
-const employeeLookupResultSchema = z.object({
-  table: z.literal("h2r_employee"),
+const lookupResultSchema = z.object({
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -39,7 +40,7 @@ const employeeLookupResultSchema = z.object({
   ? value.resolved === undefined
   : value.candidates.length <= 1 && value.resolved === value.candidates[0]?.id);
 
-async function requireH2rReadAccess(config: AppConfig, actorId: string, resourceType: string): Promise<number> {
+async function requireReadAccess(config: AppConfig, actorId: string, domain: "H2R" | "P2P" | "O2C", resourceType: string): Promise<number> {
   if (!config.authorityEngineUrl) {
     throw new HttpError(503, "authority_not_configured", "Authority engine URL is required for MCP reads");
   }
@@ -48,7 +49,7 @@ async function requireH2rReadAccess(config: AppConfig, actorId: string, resource
     response = await fetch(`${config.authorityEngineUrl}/authority/check`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": config.authorityEngineApiKey },
-      body: JSON.stringify({ actorId, action: "read", domain: "H2R", context: { requesterId: actorId, resourceType } }),
+      body: JSON.stringify({ actorId, action: "read", domain, context: { requesterId: actorId, resourceType } }),
       signal: AbortSignal.timeout(10_000)
     });
   } catch (error) {
@@ -64,7 +65,7 @@ async function requireH2rReadAccess(config: AppConfig, actorId: string, resource
   const authority = authoritySchema.safeParse(decision);
   if (!authority.success) throw new HttpError(502, "invalid_authority_response", "Authority returned an invalid read decision");
   if (!authority.data.allowed || authority.data.effectiveTier < 1 || authority.data.effectiveTier < authority.data.requiredTier) {
-    throw new HttpError(403, "read_forbidden", "Actor does not have active authority in H2R");
+    throw new HttpError(403, "read_forbidden", `Actor does not have active authority in ${domain}`);
   }
   return authority.data.effectiveTier;
 }
@@ -100,6 +101,8 @@ const reviewedTools = {
   h2r_activate_assignment: ["h2r", "Assignment", "activate", "write"],
   h2r_find_position: ["h2r", "Position", "find", "read"],
   h2r_find_employee: ["h2r", "Employee", "find", "read"],
+  p2p_find_supplier: ["p2p", "Supplier", "find", "read"],
+  o2c_find_customer: ["o2c", "Customer", "find", "read"],
   erp_get_my_work: ["sys", "Approval", "get", "read"],
   erp_get_next_steps: ["sys", "NextSteps", "get", "read"]
 } as const;
@@ -128,13 +131,13 @@ export async function dispatchMcpV2(
   }
 
   if (functionName === "h2r_activate_assignment" && dryRun === true) {
-    await requireH2rReadAccess(config, actorId, "assignment");
+    await requireReadAccess(config, actorId, "H2R", "assignment");
     const { context: _context, ...result } = await previewAssignmentActivation(config, tool, toolInput, actorId);
     return { functionName, result };
   }
   if (functionName === "h2r_activate_assignment" && dryRun !== true) {
     if (!idempotencyKey) throw new HttpError(400, "invalid_request", "An idempotency key is required");
-    await requireH2rReadAccess(config, actorId, "assignment");
+    await requireReadAccess(config, actorId, "H2R", "assignment");
     const result = await proposeAssignmentActivation(config, tool, toolInput, actorId, idempotencyKey);
     return { functionName, result };
   }
@@ -144,7 +147,7 @@ export async function dispatchMcpV2(
   if (functionName === "erp_get_next_steps") {
     const parameters = nextStepsInputSchema.safeParse(toolInput);
     if (!parameters.success) throw new HttpError(400, "invalid_input", "Only H2R assignment next steps are supported");
-    const readTier = await requireH2rReadAccess(config, actorId, "assignment");
+    const readTier = await requireReadAccess(config, actorId, "H2R", "assignment");
     const result = await getAssignmentNextSteps(config, input.registry, parameters.data.entityId, actorId, readTier);
     return { functionName, result };
   }
@@ -154,21 +157,30 @@ export async function dispatchMcpV2(
     const result = await getMyWork(config, actorId, parameters.data, navigatorAssertion.timestamp, navigatorAssertion.signature);
     return { functionName, result };
   }
-  if (functionName === "h2r_find_employee") {
-    const search = employeeLookupInputSchema.safeParse(toolInput);
-    if (!search.success) throw new HttpError(400, "invalid_input", "Invalid employee lookup input");
-    await requireH2rReadAccess(config, actorId, "employee");
-    const result = employeeLookupResultSchema.safeParse(await input.invoke(functionName, search.data, { type: "user", id: actorId }));
-    if (!result.success || result.data.query !== search.data.text ||
+  if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" || functionName === "o2c_find_customer") {
+    const search = lookupInputSchema.safeParse(toolInput);
+    if (!search.success) throw new HttpError(400, "invalid_input", "Invalid lookup input");
+    const target = {
+      h2r_find_employee: { domain: "H2R", resource: "employee", table: "h2r_employee" },
+      p2p_find_supplier: { domain: "P2P", resource: "supplier", table: "p2p_supplier" },
+      o2c_find_customer: { domain: "O2C", resource: "customer", table: "o2c_customer" }
+    } as const;
+    const { domain, resource, table } = target[functionName];
+    await requireReadAccess(config, actorId, domain, resource);
+    const raw = functionName === "h2r_find_employee"
+      ? await input.invoke(functionName, search.data, { type: "user", id: actorId })
+      : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
+    const result = lookupResultSchema.safeParse(raw);
+    if (!result.success || result.data.table !== table || result.data.query !== search.data.text ||
         result.data.candidates.length > (search.data.limit ?? 10)) {
-      throw new HttpError(500, "invalid_mcp_result", "Employee lookup returned an invalid result");
+      throw new HttpError(500, "invalid_mcp_result", "Lookup returned an invalid result");
     }
     return { functionName, result: result.data };
   }
   if (functionName !== "h2r_find_position") {
     throw new HttpError(503, "mcp_tool_not_ready", "This MCP v2 tool is not enabled yet");
   }
-  await requireH2rReadAccess(config, actorId, "position");
+  await requireReadAccess(config, actorId, "H2R", "position");
   const result = await input.invoke(functionName, toolInput, { type: "user", id: actorId });
   return { functionName, result };
 }

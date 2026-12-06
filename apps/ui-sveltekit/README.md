@@ -41,6 +41,12 @@ You can preview the production build with `npm run preview`.
 
 > To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
 
+## MCP Approvals
+
+The Approvals page also lists MCP approvals for the signed-in identity. Review the proposal before approving or rejecting it; approval schedules delivery and does not guarantee execution. Requesters can check an approval ID's execution status on the same page. The UI server forwards the session JWT to Mesh and needs `MESH_GATEWAY_URL` and `MESH_GATEWAY_API_KEY` configured. MCP delivery requires Navigator's separately configured delivery worker.
+
+Navigator's reviewed MCP tools panel can look up employees, positions, suppliers and customers, show assignment next steps, preview an existing assignment's activation, and request approval. It uses the signed-in user rather than the legacy actor selector. The proposal retry key is kept in the current tab's session storage; keep the tab open after an uncertain result so the same key can be retried. The AI workspaces and model tool-calling loop are not yet connected.
+
 ## Postman Process Flows
 
 The Canvas landing page can render domain process flow sequences generated from the FoundationERP Postman collection.

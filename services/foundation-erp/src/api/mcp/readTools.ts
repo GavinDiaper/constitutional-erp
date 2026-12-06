@@ -220,6 +220,23 @@ function findHandler(e: ReadModelEntry) {
   };
 }
 
+export function findBusinessPartnerForMcpV2(kind: "supplier" | "customer", input: { text: string; limit?: number }) {
+  const domain = kind === "supplier" ? "p2p" : "o2c";
+  const id = `${kind}_id`;
+  const name = `${kind}_name`;
+  const entry = getReadModelEntry(`${domain}_${kind}`);
+  if (!entry || entry.domain !== domain || entry.entity !== kind || entry.primaryKey !== id) {
+    throw new HttpError(503, "mcp_tool_not_ready", "Business partner lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: [name],
+    searchColumns: [name, id],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

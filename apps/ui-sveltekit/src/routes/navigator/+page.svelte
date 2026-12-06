@@ -9,6 +9,7 @@
 	import EntityOverview from '$lib/components/canvas/EntityOverview.svelte';
 	import MermaidDiagram from '$lib/components/shared/MermaidDiagram.svelte';
 	import JsonFieldValue from '$lib/components/canvas/JsonFieldValue.svelte';
+	import NavigatorMcp from '$lib/components/NavigatorMcp.svelte';
 	import { actorStore, type ActorContext } from '$lib/stores/actorStore';
 	import { getApprovalAttentionItems, type ApprovalAttentionItem } from '$lib/api/dashboard';
 	import {
@@ -1044,6 +1045,7 @@
 	/>
 	<h2 class="text-2xl font-semibold">Navigator AI</h2>
 	<p class="muted mt-2 text-sm">Run the full Navigator workflow with domain-aligned dropdowns and Postman-compatible fixture values.</p>
+	<NavigatorMcp />
 	{#if llmLoadingActive}
 		<div class="fixed inset-0 z-[100] flex items-start justify-center bg-slate-950/45 pt-16 backdrop-blur-sm md:pt-20">
 			<div class="mx-4 w-full max-w-sm rounded-xl border border-blue-200 bg-white p-6 text-center shadow-2xl">

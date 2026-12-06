@@ -115,7 +115,12 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
           } : tool.inputSchema;
-          return { name: tool.name, description: tool.description, inputSchema };
+          const description = tool.name === "p2p_find_supplier"
+            ? "Find suppliers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
+            : tool.name === "o2c_find_customer"
+            ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
+            : tool.description;
+          return { name: tool.name, description, inputSchema };
         });
         res.json({ jsonrpc: "2.0", id, result: { tools } });
         return;

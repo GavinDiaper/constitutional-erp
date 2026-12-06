@@ -7,6 +7,7 @@
 		type ApprovalTaskSummary
 	} from '$lib/api/mesh';
 	import { actorStore } from '$lib/stores/actorStore';
+	import McpApprovals from '$lib/components/McpApprovals.svelte';
 
 	let tasks: ApprovalTaskSummary[] = [];
 	let loading = false;
@@ -93,4 +94,5 @@
 			</div>
 		{/each}
 	</div>
+	<McpApprovals />
 </section>

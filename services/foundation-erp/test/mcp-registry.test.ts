@@ -91,11 +91,12 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
   const reviewed = listReviewedMcpV2Tools(mcpRegistry);
   assert.deepEqual(reviewed.map((tool) => tool.name).sort(), [
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment",
-    "h2r_find_employee", "h2r_find_position"
+    "h2r_find_employee", "h2r_find_position", "o2c_find_customer", "p2p_find_supplier"
   ]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "h2r", entity: "assignment" })
     .map((tool) => tool.name), ["h2r_activate_assignment"]);
-  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "p2p" }), []);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "p2p" }).map((tool) => tool.name), ["p2p_find_supplier"]);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "o2c" }).map((tool) => tool.name), ["o2c_find_customer"]);
 
   const assignment = mcpRegistry.get("h2r_activate_assignment");
   assert.ok(assignment);
