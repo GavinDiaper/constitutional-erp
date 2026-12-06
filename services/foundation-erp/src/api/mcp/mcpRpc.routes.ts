@@ -1,0 +1,184 @@
+import { Router } from "express";
+import { z } from "zod";
+import { HttpError } from "../../utils/errors";
+import { authenticateMcpActor, dispatchMcpV2, listReviewedMcpV2Tools, type McpV2Dependencies } from "./mcpV2.routes";
+
+const version = "2025-06-18";
+const messageSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number().int()]).optional(),
+  method: z.string().min(1),
+  params: z.record(z.unknown()).optional()
+}).strict();
+const initializeSchema = z.object({
+  protocolVersion: z.string().min(1),
+  capabilities: z.record(z.unknown()),
+  clientInfo: z.object({ name: z.string().min(1), version: z.string().min(1) }).passthrough()
+}).passthrough();
+const callSchema = z.object({
+  name: z.string().min(1), arguments: z.record(z.unknown()).default({})
+}).passthrough();
+const activationSchema = z.object({
+  assignmentId: z.string().min(1), dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const filterSchema = z.object({
+  domain: z.string().min(1).max(30).optional(),
+  entity: z.string().min(1).max(100).optional()
+}).strict();
+
+export function createMcpRpcRouter(input: McpV2Dependencies) {
+  const router = Router();
+  const limits = new Map<string, { started: number; count: number }>();
+  const error = (id: string | number | null, code: number, message: string) =>
+    ({ jsonrpc: "2.0", id, error: { code, message } });
+
+  router.use((req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (req.header("origin") !== undefined) {
+      res.status(403).json({ error: "Origin is not allowed" });
+      return;
+    }
+    next();
+  });
+  router.get("/", (_req, res) => {
+    res.set("Allow", "POST").sendStatus(405);
+  });
+  router.post("/", async (req, res, next) => {
+    try {
+      if (!req.is("application/json")) {
+        res.status(415).json(error(null, -32600, "Content-Type must be application/json"));
+        return;
+      }
+      const filter = filterSchema.safeParse(req.query);
+      if (!filter.success) {
+        res.status(400).json(error(null, -32600, "Invalid query filter"));
+        return;
+      }
+      const protocolVersion = req.header("mcp-protocol-version") ?? null;
+      const actorId = authenticateMcpActor(input.config, req, "foundation-mcp-rpc-v1", {
+        message: req.body, domain: filter.data.domain ?? null, entity: filter.data.entity ?? null, protocolVersion
+      });
+      const message = messageSchema.safeParse(req.body);
+      if (!message.success) {
+        res.status(400).json(error(null, -32600, "Invalid JSON-RPC message"));
+        return;
+      }
+      const { id, method, params } = message.data;
+      if ((protocolVersion !== null && protocolVersion !== version) ||
+          (method !== "initialize" && protocolVersion !== version)) {
+        res.status(400).json(error(id ?? null, -32600, "Unsupported MCP protocol version"));
+        return;
+      }
+      if (id === undefined) {
+        if (!method.startsWith("notifications/")) {
+          res.status(400).json(error(null, -32600, "Invalid notification"));
+          return;
+        }
+        res.status(202).end();
+        return;
+      }
+      if (method.startsWith("notifications/")) {
+        res.status(400).json(error(id, -32600, "Notifications cannot have an id"));
+        return;
+      }
+      if (method === "initialize") {
+        if (!initializeSchema.safeParse(params).success) {
+          res.json(error(id, -32602, "Invalid initialize parameters"));
+          return;
+        }
+        res.json({ jsonrpc: "2.0", id, result: {
+          protocolVersion: version, capabilities: { tools: {} },
+          serverInfo: { name: "constitutional-erp", version: "2.0.0" }
+        } });
+        return;
+      }
+      if (method === "ping") {
+        res.json({ jsonrpc: "2.0", id, result: {} });
+        return;
+      }
+      if (method === "tools/list") {
+        if (params && params.cursor !== undefined) {
+          res.json(error(id, -32602, "Invalid cursor"));
+          return;
+        }
+        const tools = listReviewedMcpV2Tools(input.registry, filter.data).map((tool) => {
+          if (!tool.inputSchema) throw new HttpError(503, "mcp_tool_not_ready", "Tool schema is unavailable");
+          const inputSchema = tool.name === "h2r_activate_assignment" ? {
+            type: "object",
+            properties: {
+              assignmentId: { type: "string", minLength: 1 },
+              dryRun: { type: "boolean", description: "Preview policy without creating a proposal." },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["assignmentId"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
+            additionalProperties: false
+          } : tool.inputSchema;
+          return { name: tool.name, description: tool.description, inputSchema };
+        });
+        res.json({ jsonrpc: "2.0", id, result: { tools } });
+        return;
+      }
+      if (method !== "tools/call") {
+        res.json(error(id, -32601, "Method not found"));
+        return;
+      }
+      const call = callSchema.safeParse(params);
+      if (!call.success) {
+        res.json(error(id, -32602, "Invalid tool call"));
+        return;
+      }
+      const tool = listReviewedMcpV2Tools(input.registry).find((candidate) => candidate.name === call.data.name);
+      if (!tool) {
+        res.json(error(id, -32602, "Unknown tool"));
+        return;
+      }
+      let invocation: { functionName: string; input: Record<string, unknown>; dryRun?: boolean; idempotencyKey?: string };
+      if (tool.name === "h2r_activate_assignment") {
+        const activation = activationSchema.safeParse(call.data.arguments);
+        if (!activation.success) {
+          res.json(error(id, -32602, "Invalid assignment activation arguments"));
+          return;
+        }
+        const { assignmentId, dryRun, idempotencyKey } = activation.data;
+        invocation = { functionName: tool.name, input: { assignmentId }, dryRun, idempotencyKey };
+      } else {
+        invocation = { functionName: tool.name, input: call.data.arguments };
+      }
+      const now = Date.now();
+      const limit = limits.get(actorId);
+      if (!limit || now - limit.started >= 60_000) {
+        for (const [key, value] of limits) if (now - value.started >= 60_000) limits.delete(key);
+        if (limits.size >= 10_000) throw new HttpError(503, "mcp_rate_limit_capacity", "MCP rate limiter is at capacity");
+        limits.set(actorId, { started: now, count: 1 });
+      } else {
+        if (limit.count >= 60) {
+          res.set("Retry-After", String(Math.ceil((limit.started + 60_000 - now) / 1000)));
+          throw new HttpError(429, "mcp_rate_limited", "MCP tool invocation rate limit exceeded");
+        }
+        limit.count++;
+      }
+      try {
+        const result = await dispatchMcpV2(input, actorId, invocation, {
+          timestamp: req.header("x-mcp-navigator-assertion-time"),
+          signature: req.header("x-mcp-navigator-assertion-signature")
+        });
+        const structured = z.record(z.unknown()).safeParse(result.result);
+        if (!structured.success) throw new HttpError(500, "invalid_mcp_result", "Tool returned an invalid result");
+        res.json({ jsonrpc: "2.0", id, result: {
+          content: [{ type: "text", text: JSON.stringify(structured.data) }], structuredContent: structured.data
+        } });
+      } catch (cause) {
+        if (!(cause instanceof HttpError)) throw cause;
+        res.json({ jsonrpc: "2.0", id, result: {
+          content: [{ type: "text", text: JSON.stringify({ code: cause.code, message: cause.message, status: cause.status }) }],
+          isError: true
+        } });
+      }
+    } catch (cause) {
+      next(cause);
+    }
+  });
+  return router;
+}

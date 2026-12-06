@@ -194,7 +194,7 @@ export const readModel: ReadModelEntry[] = [
 ];
 
 // Tables that exist in the database but must never be readable through this layer.
-export const intentionallyExcluded: string[] = [];
+export const intentionallyExcluded: string[] = ["mcp_approved_execution", "mcp_proposal_request"];
 
 const byTable = new Map(readModel.map((e) => [e.table, e]));
 

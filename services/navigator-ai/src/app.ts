@@ -2,6 +2,7 @@ import express from "express";
 import helmet from "helmet";
 import { createCaiplRouter } from "./api/caipl.routes";
 import { createNavigatorRouter } from "./api/navigator.routes";
+import { createMcpApprovalsRouter } from "./api/mcpApprovals.routes";
 import { queryRouter } from "./api/query.routes";
 import { AuthorityClient } from "./clients/authorityClient";
 import { CepClient } from "./clients/cepClient";
@@ -15,6 +16,8 @@ import { readinessGate } from "./middleware/readinessGate";
 import { CaiplService } from "./services/caiplService";
 import { NavigatorService } from "./services/navigatorService";
 import { toProblem } from "./utils/errors";
+import { McpApprovalStore } from "./domain/stores/mcpApprovalStore";
+import { db } from "./db/connection";
 
 const config = loadConfig();
 
@@ -51,6 +54,12 @@ export function createApp() {
   });
 
   app.use("/api/v1", apiKeyAuth(config.apiKey));
+  app.use("/api/v1/mcp-approvals", readinessGate(), createMcpApprovalsRouter({
+    secret: config.meshAssertionSecret,
+    proposalSecret: config.foundationMcpProposalSecret,
+    store: new McpApprovalStore(db),
+    authorityClient
+  }));
   app.use("/api/v1", queryRouter);
   app.use("/api/v1", readinessGate(), createCaiplRouter(caiplService));
   app.use("/api/v1", readinessGate(), createNavigatorRouter(service));

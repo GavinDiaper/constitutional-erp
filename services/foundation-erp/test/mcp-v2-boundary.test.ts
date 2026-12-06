@@ -1,0 +1,1220 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { AddressInfo } from "node:net";
+import test, { after, before } from "node:test";
+import express from "express";
+import request from "supertest";
+import type Database from "better-sqlite3";
+import type { AppConfig as MeshConfig } from "../../mesh-gateway/src/config/env";
+
+const secret = "test-dedicated-mcp-mesh-secret-32-characters";
+const jwtSecret = "test-jwt-secret-for-mcp-v2";
+const meshKey = "mesh-test-key";
+const foundationKey = "foundation-test-key";
+const proposalSecret = "test-dedicated-foundation-proposal-secret-32-characters";
+const handoffSecret = "test-dedicated-navigator-handoff-secret-32-characters";
+const approvalSecret = "test-dedicated-mesh-approval-secret-32-characters";
+process.env.NODE_ENV = "test";
+process.env.DATABASE_PATH = ":memory:";
+process.env.API_KEY = foundationKey;
+process.env.INGRESS_ID_HEADER = "x-ingress-id";
+process.env.INGRESS_ID_VALUE = "foundation-ingress";
+process.env.INTERNAL_ALLOWLIST = "127.0.0.1,::1";
+process.env.MCP_MESH_ASSERTION_SECRET = secret;
+delete process.env.MESH_ASSERTION_SECRET;
+process.env.FOUNDATION_MCP_PROPOSAL_SECRET = proposalSecret;
+process.env.NAVIGATOR_MCP_HANDOFF_SECRET = handoffSecret;
+process.env.NAVIGATOR_API_KEY = "navigator-test-key";
+
+let foundationApp: express.Express;
+let meshApp: express.Express;
+let meshConfig: MeshConfig;
+let db: Database.Database;
+let foundationServer: ReturnType<express.Express["listen"]>;
+let authorityServer: ReturnType<express.Express["listen"]>;
+let navigatorServer: ReturnType<express.Express["listen"]>;
+let navigatorDb: Database.Database;
+let eligibleApprovers = ["EMP-APPROVER"];
+let eligibilityFailure = false;
+let graphMode: "normal" | "stale" | "missing" | "malformed" | "bad-link" | "error" | "changed" = "normal";
+let loseProposalResponse = false;
+let mode: "allow" | "tier0" | "denied" | "error" | "malformed" | "contradictory" = "allow";
+let readMode: typeof mode = "allow";
+let governanceMode: "allow" | "approval" | "escalation" | "deny" | "error" | "malformed" | "invalid" | "skipped" | "changed" = "allow";
+let checked: Array<Record<string, unknown>> = [];
+let governanceChecked: Array<Record<string, unknown>> = [];
+let assignmentId: string;
+let employeeId: string;
+let positionId: string;
+
+function token(employeeId: string, signingSecret = jwtSecret): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: meshConfig.jwtIssuer, aud: meshConfig.jwtAudience, exp: Math.floor(Date.now() / 1000) + 60,
+    identity_id: "identity-1", h2r_employee_id: employeeId
+  })).toString("base64url");
+  return `${header}.${payload}.${createHmac("sha256", signingSecret).update(`${header}.${payload}`).digest("base64url")}`;
+}
+
+function headers(body: unknown, actorId = "EMP-1", timestamp = String(Date.now()), signingSecret = secret) {
+  const bodyHash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+  return {
+    "x-api-key": foundationKey, "x-ingress-id": "foundation-ingress", "x-mcp-actor-id": actorId,
+    "x-mcp-assertion-time": timestamp,
+    "x-mcp-assertion-signature": createHmac("sha256", signingSecret)
+      .update(JSON.stringify(["foundation-mcp-invoke-v1", timestamp, actorId, bodyHash])).digest("hex")
+  };
+}
+
+before(async () => {
+  const authority = express();
+  authority.use(express.json());
+  authority.post("/authority/check", (req, res) => {
+    assert.equal(req.header("x-api-key"), "authority-test-key");
+    checked.push(req.body as Record<string, unknown>);
+    const decisionMode = req.body.action === "read" ? readMode : mode;
+    if (decisionMode === "error") return res.status(503).json({ detail: "unavailable" });
+    if (decisionMode === "malformed") return res.json({ allowed: true });
+    if (decisionMode === "contradictory") return res.json({ allowed: true, effectiveTier: 1, requiredTier: 4, reasons: [] });
+    const requiredTier = req.body.action === "activate" ? 2 : 0;
+    return res.json({
+      allowed: decisionMode !== "denied", effectiveTier: decisionMode === "tier0" ? 0 : 2,
+      requiredTier, reasons: ["Authority evaluated"]
+    });
+  });
+  authority.post("/governance/evaluate", (req, res) => {
+    assert.equal(req.header("x-api-key"), "governance-test-key");
+    governanceChecked.push(req.body as Record<string, unknown>);
+    if (governanceMode === "error") return res.status(503).json({ detail: "unavailable" });
+    if (governanceMode === "malformed") return res.json({ allowed: true });
+    if (governanceMode === "changed") {
+      db.prepare("UPDATE h2r_assignment SET department = ? WHERE assignment_id = ?").run("Changed", assignmentId);
+    }
+    return res.json({
+      allowed: governanceMode === "allow" || governanceMode === "skipped" || governanceMode === "changed" || governanceMode === "invalid",
+      requiresApproval: governanceMode === "approval" || governanceMode === "invalid",
+      ...(governanceMode === "approval" || governanceMode === "invalid" ? { requiredApproverTier: 3 } : {}),
+      ...(governanceMode === "escalation" ? { escalatedToTier: 4 } : {}),
+      violations: governanceMode === "deny" ? ["Policy denies activation"] : [],
+      constraints: governanceMode === "skipped" ? ["SkippedRuleMissingContext:rule-1"] : [],
+      matchedRules: []
+    });
+  });
+  authority.get("/authority/eligible-approvers", (req, res) => {
+    assert.equal(req.header("x-api-key"), "authority-test-key");
+    if (eligibilityFailure) return res.status(503).json({ detail: "unavailable" });
+    res.json({ approvers: eligibleApprovers });
+  });
+  authority.get("/graph/h2r/assignment/:id", (req, res) => {
+    assert.equal(req.header("x-api-key"), "pge-test-key");
+    assert.equal(req.header("x-actor-id"), undefined);
+    if (graphMode === "error") return res.status(503).json({ detail: "unavailable" });
+    if (graphMode === "malformed") return res.json({ state: "Planned" });
+    const row = db.prepare("SELECT state FROM h2r_assignment WHERE assignment_id = ?").get(req.params.id) as { state: string } | undefined;
+    if (!row) return res.sendStatus(404);
+    if (graphMode === "changed") db.prepare("UPDATE h2r_assignment SET state = 'Active' WHERE assignment_id = ?").run(req.params.id);
+    const state = graphMode === "stale" ? "Active" : row.state;
+    const links = state === "Planned" && graphMode !== "missing"
+      ? { activate: { href: `/graph/h2r/assignment/${req.params.id}/activate`, method: graphMode === "bad-link" ? "GET" : "POST", rel: "transition" } }
+      : {};
+    return res.json({ id: req.params.id, type: "assignment", domain: "H2R", state, attributes: {}, links });
+  });
+  authorityServer = authority.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => authorityServer.once("listening", resolve));
+  process.env.AUTHORITY_ENGINE_URL = `http://127.0.0.1:${(authorityServer.address() as AddressInfo).port}`;
+  process.env.AUTHORITY_ENGINE_API_KEY = "authority-test-key";
+  process.env.GOVERNANCE_ENGINE_URL = process.env.AUTHORITY_ENGINE_URL;
+  process.env.GOVERNANCE_ENGINE_API_KEY = "governance-test-key";
+  process.env.PGE_URL = process.env.AUTHORITY_ENGINE_URL;
+  process.env.PGE_API_KEY = "pge-test-key";
+  const DatabaseClass = (await import("better-sqlite3")).default;
+  navigatorDb = new DatabaseClass(":memory:");
+  navigatorDb.pragma("foreign_keys = ON");
+  for (const file of ["001_init.sql", "002_navigator_approval_requests.sql", "004_mcp_approvals.sql", "005_mcp_approval_delivery.sql"]) {
+    navigatorDb.exec(fs.readFileSync(path.join(__dirname, "../../navigator-ai/src/db/migrations", file), "utf8"));
+  }
+  const { McpApprovalStore } = await import("../../navigator-ai/src/domain/stores/mcpApprovalStore");
+  const { createMcpApprovalsRouter } = await import("../../navigator-ai/src/api/mcpApprovals.routes");
+  const { toProblem } = await import("../../navigator-ai/src/utils/errors");
+  const navigator = express();
+  navigator.use(express.json());
+  navigator.use((req, res, next) => {
+    if (req.header("x-api-key") !== "navigator-test-key") return res.sendStatus(401);
+    if (loseProposalResponse && req.path === "/api/v1/mcp-approvals") {
+      loseProposalResponse = false;
+      const originalJson = res.json.bind(res);
+      res.json = (_body: unknown) => {
+        res.status(503);
+        return originalJson({ error: "lost response" });
+      };
+    }
+    next();
+  });
+  navigator.use("/api/v1/mcp-approvals", createMcpApprovalsRouter({
+    secret: approvalSecret, proposalSecret, store: new McpApprovalStore(navigatorDb),
+    authorityClient: {
+      getEligibleApprovers: async () => {
+        if (eligibilityFailure) throw new Error("Authority unavailable");
+        return eligibleApprovers;
+      },
+      canReadMcpApproval: async () => readMode === "allow"
+    }
+  }));
+  navigator.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const problem = toProblem(error);
+    res.status(problem.status).json(problem.body);
+  });
+  navigatorServer = navigator.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => navigatorServer.once("listening", resolve));
+  process.env.NAVIGATOR_URL = `http://127.0.0.1:${(navigatorServer.address() as AddressInfo).port}`;
+  foundationApp = (await import("../src/app")).createApp();
+  db = (await import("../src/db/connection")).db;
+  const { createPosition } = await import("../src/domain/h2r/position/positionService");
+  const position = createPosition({ title: "MCP Analyst", department: "Finance", authorityDomain: "H2R", authorityTier: 2 }) as { position_id: string };
+  positionId = position.position_id;
+  const { createEmployee } = await import("../src/domain/h2r/employee/employeeService");
+  employeeId = createEmployee({ name: "Test Employee", email: "mcp-test@example.test" }).employee_id;
+  const { createAssignment } = await import("../src/domain/h2r/assignment/assignmentService");
+  assignmentId = createAssignment({ employeeId, positionId, startDate: "2026-01-01", department: "Finance" }).assignment_id;
+  foundationServer = foundationApp.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => foundationServer.once("listening", resolve));
+  const { loadConfig } = await import("../../mesh-gateway/src/config/env");
+  meshConfig = {
+    ...loadConfig(), apiKey: meshKey, requireJwt: false, jwtSigningSecret: jwtSecret,
+    mcpMeshAssertionSecret: secret, meshAssertionSecret: approvalSecret,
+    navigatorUrl: process.env.NAVIGATOR_URL, navigatorApiKey: "navigator-test-key",
+    foundationAdapterBaseUrl: `http://127.0.0.1:${(foundationServer.address() as AddressInfo).port}`,
+    foundationAdapterApiKey: foundationKey, foundationAdapterIngressId: "foundation-ingress",
+    foundationAdapterIngressIdHeader: "x-ingress-id", foundationAdapterBackendBasePath: "/api/v1"
+  };
+  meshApp = (await import("../../mesh-gateway/src/app")).createApp({ config: meshConfig });
+});
+
+after(async () => {
+  await new Promise<void>((resolve, reject) => foundationServer.close((error) => error ? reject(error) : resolve()));
+  await new Promise<void>((resolve, reject) => authorityServer.close((error) => error ? reject(error) : resolve()));
+  await new Promise<void>((resolve, reject) => navigatorServer.close((error) => error ? reject(error) : resolve()));
+  navigatorDb.close();
+  db.close();
+});
+
+test("assignment proposal and approved execution are durable, policy checked and idempotent", async () => {
+  const { createEmployee } = await import("../src/domain/h2r/employee/employeeService");
+  const { createAssignment } = await import("../src/domain/h2r/assignment/assignmentService");
+  const employee = createEmployee({ name: "Approval Test", email: "mcp-approval@example.test" });
+  const assignmentId = createAssignment({ employeeId: employee.employee_id, positionId, startDate: "2026-01-01", department: "Finance" }).assignment_id;
+  const body = { functionName: "h2r_activate_assignment", input: { assignmentId }, idempotencyKey: "activation-1" };
+  const invoke = (value: unknown) => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(value);
+  governanceMode = "approval";
+  assert.equal((await invoke({ ...body, idempotencyKey: undefined })).status, 400);
+  loseProposalResponse = true;
+  assert.equal((await invoke(body)).status, 503);
+  assert.equal((navigatorDb.prepare("SELECT COUNT(*) AS count FROM navigator_mcp_approval").get() as { count: number }).count, 1);
+  const created = await invoke(body);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.result.status, "PROPOSED");
+  const id = created.body.result.approvalRequestId as string;
+  const requesterStatus = () => request(meshApp).get(`/mesh/mcp-approvals/${id}/status`).set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`);
+  assert.equal((await requesterStatus()).body.executionStatus, "NOT_SCHEDULED");
+  assert.equal((await invoke(body)).body.result.approvalRequestId, id);
+  assert.equal((await invoke({ ...body, input: { assignmentId: "different" } })).status, 409);
+
+  const decide = (actorId: string) => {
+    const timestamp = String(Date.now());
+    const signature = createHmac("sha256", approvalSecret)
+      .update(JSON.stringify(["navigator-mcp-approval-v1", timestamp, actorId, id, "approve"])).digest("hex");
+    return request(navigatorServer).post(`/api/v1/mcp-approvals/${id}/approve`)
+      .set("x-api-key", "navigator-test-key").set("x-mesh-actor-id", actorId)
+      .set("x-mesh-assertion-time", timestamp).set("x-mesh-assertion-signature", signature);
+  };
+  assert.equal((await decide("EMP-OTHER")).status, 403);
+  eligibleApprovers = [];
+  assert.equal((await decide("EMP-APPROVER")).status, 403);
+  eligibleApprovers = ["EMP-APPROVER"];
+  assert.equal((await decide("EMP-APPROVER")).status, 200);
+  const approvedStatus = await requesterStatus();
+  assert.equal(approvedStatus.body.status, "APPROVED");
+  assert.equal(approvedStatus.body.executionStatus, "PENDING");
+  const saved = navigatorDb.prepare(
+    `SELECT m.proposal_json, m.proposal_hash, a.resolved_by, a.resolved_at, a.required_tier
+     FROM navigator_mcp_approval m JOIN navigator_approval_request a USING (approval_request_id)
+     WHERE m.approval_request_id = ?`
+  ).get(id) as { proposal_json: string; proposal_hash: string; resolved_by: string; resolved_at: string; required_tier: number };
+  const handoff = {
+    approvalRequestId: id, proposal: JSON.parse(saved.proposal_json), proposalHash: saved.proposal_hash,
+    approval: { approverId: saved.resolved_by, approvedAt: saved.resolved_at, requiredTier: saved.required_tier }
+  };
+  const deliver = (payload: typeof handoff) => {
+    const timestamp = String(Date.now());
+    const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const signature = createHmac("sha256", handoffSecret)
+      .update(JSON.stringify(["foundation-mcp-execution-v1", timestamp, hash])).digest("hex");
+    return request(foundationApp).post("/api/v1/mcp/approved-executions")
+      .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+      .set("x-navigator-assertion-time", timestamp).set("x-navigator-assertion-signature", signature).send(payload);
+  };
+  assert.equal((await deliver({ ...handoff, approval: { ...handoff.approval, requiredTier: 2 } })).status, 409);
+  db.prepare("UPDATE h2r_assignment SET department = 'Changed' WHERE assignment_id = ?").run(assignmentId);
+  assert.equal((await deliver(handoff)).status, 409);
+  db.prepare("UPDATE h2r_assignment SET department = 'Finance' WHERE assignment_id = ?").run(assignmentId);
+  mode = "denied";
+  assert.equal((await deliver(handoff)).status, 403);
+  mode = "allow";
+  governanceMode = "escalation";
+  assert.equal((await deliver(handoff)).status, 409);
+  governanceMode = "approval";
+  eligibleApprovers = [];
+  const ineligible = await deliver(handoff);
+  assert.equal(ineligible.status, 403, JSON.stringify(ineligible.body));
+  eligibleApprovers = ["EMP-APPROVER"];
+  db.exec("CREATE TRIGGER fail_assignment_journal BEFORE INSERT ON mcp_approved_execution BEGIN SELECT RAISE(ABORT, 'journal failure'); END");
+  try {
+    assert.equal((await deliver(handoff)).status, 500);
+    assert.equal((db.prepare("SELECT state FROM h2r_assignment WHERE assignment_id = ?").get(assignmentId) as { state: string }).state, "Planned");
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM event WHERE entity_id = ? AND event_type = 'assignment.activated'").get(assignmentId) as { count: number }).count, 0);
+  } finally {
+    db.exec("DROP TRIGGER fail_assignment_journal");
+  }
+  const { McpApprovalOutbox } = await import("../../navigator-ai/src/domain/stores/mcpApprovalOutbox");
+  const { McpApprovalDelivery, startMcpApprovalDeliveryWorker } = await import("../../navigator-ai/src/services/mcpApprovalDelivery");
+  const proxy = express();
+  proxy.use(express.json());
+  let loseAcknowledgement = true;
+  proxy.post("/api/v1/mcp/approved-executions", async (req, res, next) => {
+    try {
+      const upstream = await fetch(`http://127.0.0.1:${(foundationServer.address() as AddressInfo).port}/api/v1/mcp/approved-executions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json", "x-api-key": req.header("x-api-key") ?? "",
+          "x-ingress-id": req.header("x-ingress-id") ?? "",
+          "x-navigator-assertion-time": req.header("x-navigator-assertion-time") ?? "",
+          "x-navigator-assertion-signature": req.header("x-navigator-assertion-signature") ?? ""
+        },
+        body: JSON.stringify(req.body)
+      });
+      const result = await upstream.json();
+      if (loseAcknowledgement) {
+        assert.equal(upstream.status, 200, JSON.stringify(result));
+        loseAcknowledgement = false;
+        res.status(503).json({ error: "lost acknowledgement" });
+      } else {
+        res.status(upstream.status).json(result);
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+  const proxyServer = proxy.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => proxyServer.once("listening", resolve));
+  try {
+    const worker = new McpApprovalDelivery(new McpApprovalOutbox(navigatorDb), {
+      foundationUrl: `http://127.0.0.1:${(proxyServer.address() as AddressInfo).port}`,
+      foundationApiKey: foundationKey, ingressIdHeader: "x-ingress-id", ingressId: "foundation-ingress", secret: handoffSecret
+    });
+    const errors: unknown[] = [];
+    const scheduler = startMcpApprovalDeliveryWorker(worker, {
+      pollIntervalMs: 20,
+      logger: { info: () => {}, error: (...args: unknown[]) => { errors.push(args); } }
+    });
+    const waitFor = async (condition: () => boolean) => {
+      const deadline = Date.now() + 4_000;
+      while (!condition()) {
+        if (Date.now() >= deadline) throw new Error("Timed out waiting for automatic handoff");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    try {
+      await waitFor(() => errors.length > 0);
+      assert.equal((await requesterStatus()).body.executionStatus, "RETRYING");
+      assert.equal((db.prepare("SELECT state FROM h2r_assignment WHERE assignment_id = ?").get(assignmentId) as { state: string }).state, "Active");
+      mode = "denied";
+      eligibleApprovers = [];
+      navigatorDb.prepare("UPDATE navigator_mcp_approval_outbox SET next_attempt_at = NULL WHERE approval_request_id = ?").run(id);
+      await waitFor(() => Boolean((navigatorDb.prepare(
+        "SELECT delivered_at FROM navigator_mcp_approval_outbox WHERE approval_request_id = ?"
+      ).get(id) as { delivered_at: string | null }).delivered_at));
+      assert.equal(errors.length, 1);
+    } finally {
+      await scheduler.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => proxyServer.close((error) => error ? reject(error) : resolve()));
+  }
+  assert.equal((await requesterStatus()).body.executionStatus, "CONFIRMED");
+  assert.equal((await deliver(handoff)).status, 200);
+  assert.equal((await deliver({ ...handoff, approval: { ...handoff.approval, approverId: "EMP-OTHER" } })).status, 409);
+  const event = db.prepare("SELECT actor, governance_json FROM event WHERE entity_id = ? AND event_type = 'assignment.activated'")
+    .get(assignmentId) as { actor: string; governance_json: string };
+  assert.deepEqual(JSON.parse(event.actor), { type: "user", id: "EMP-1" });
+  assert.deepEqual(JSON.parse(event.governance_json).mcp, { viaMcp: true, approvalRequestId: id, approverId: "EMP-APPROVER" });
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM mcp_approved_execution WHERE approval_request_id = ?").get(id) as { count: number }).count, 1);
+  mode = "allow";
+  governanceMode = "allow";
+  eligibleApprovers = ["EMP-APPROVER"];
+});
+
+test("an approved handoff recovers a lost proposal response without a caller retry", async () => {
+  const { createEmployee } = await import("../src/domain/h2r/employee/employeeService");
+  const { createAssignment } = await import("../src/domain/h2r/assignment/assignmentService");
+  const employee = createEmployee({ name: "Recovery Test", email: "mcp-recovery@example.test" });
+  const id = createAssignment({ employeeId: employee.employee_id, positionId, startDate: "2026-01-01" }).assignment_id;
+  const key = "lost-proposal-response";
+  const body = { functionName: "h2r_activate_assignment", input: { assignmentId: id }, idempotencyKey: key };
+  const invoke = () => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(body);
+  governanceMode = "approval";
+  loseProposalResponse = true;
+  assert.equal((await invoke()).status, 503);
+  const navigatorRecord = navigatorDb.prepare(
+    "SELECT approval_request_id, proposal_json, proposal_hash FROM navigator_mcp_approval WHERE requester_id = ? AND idempotency_key = ?"
+  ).get("EMP-1", key) as { approval_request_id: string; proposal_json: string; proposal_hash: string };
+  const approvalId = navigatorRecord.approval_request_id;
+  const inbox = await request(meshApp).get("/mesh/mcp-approvals").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-APPROVER")}`);
+  assert.equal(inbox.status, 200, JSON.stringify(inbox.body));
+  assert.equal(inbox.body.approvals.find((item: { entityId: string }) => item.entityId === id)?.approvalRequestId, approvalId);
+  const detail = await request(meshApp).get(`/mesh/mcp-approvals/${approvalId}`).set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-APPROVER")}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.proposal.input.assignmentId, id);
+  const binding = () => db.prepare(
+    "SELECT approval_request_id FROM mcp_proposal_request WHERE requester_id = ? AND idempotency_key = ?"
+  ).get("EMP-1", key) as { approval_request_id: string | null };
+  assert.equal(binding().approval_request_id, null);
+  assert.equal((await request(meshApp).post(`/mesh/mcp-approvals/${approvalId}/approve`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-APPROVER")}`)).status, 200);
+  const approval = navigatorDb.prepare(
+    "SELECT resolved_by, resolved_at, required_tier FROM navigator_approval_request WHERE approval_request_id = ?"
+  ).get(approvalId) as { resolved_by: string; resolved_at: string; required_tier: number };
+  const handoff = {
+    approvalRequestId: approvalId, idempotencyKey: key,
+    proposal: JSON.parse(navigatorRecord.proposal_json) as Record<string, unknown>, proposalHash: navigatorRecord.proposal_hash,
+    approval: { approverId: approval.resolved_by, approvedAt: approval.resolved_at, requiredTier: approval.required_tier }
+  };
+  const deliver = (payload: unknown) => {
+    const time = String(Date.now());
+    const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const assertion = createHmac("sha256", handoffSecret)
+      .update(JSON.stringify(["foundation-mcp-execution-v1", time, hash])).digest("hex");
+    return request(foundationApp).post("/api/v1/mcp/approved-executions")
+      .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+      .set("x-navigator-assertion-time", time).set("x-navigator-assertion-signature", assertion).send(payload);
+  };
+  const { idempotencyKey: _key, ...legacyHandoff } = handoff;
+  const signedTime = String(Date.now());
+  const signedHash = createHash("sha256").update(JSON.stringify(handoff)).digest("hex");
+  const signed = createHmac("sha256", handoffSecret)
+    .update(JSON.stringify(["foundation-mcp-execution-v1", signedTime, signedHash])).digest("hex");
+  assert.equal((await request(foundationApp).post("/api/v1/mcp/approved-executions")
+    .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+    .set("x-navigator-assertion-time", signedTime).set("x-navigator-assertion-signature", signed)
+    .send({ ...handoff, idempotencyKey: "wrong" })).status, 401);
+  assert.equal((await deliver(legacyHandoff)).status, 409);
+  assert.equal((await deliver({ ...handoff, idempotencyKey: "wrong" })).status, 409);
+  assert.equal((await deliver({ ...handoff, approval: { ...handoff.approval, requiredTier: 2 } })).status, 409);
+  const prior = db.prepare("SELECT approval_request_id FROM mcp_proposal_request WHERE idempotency_key = 'activation-1'")
+    .get() as { approval_request_id: string };
+  assert.equal((await deliver({ ...handoff, approvalRequestId: prior.approval_request_id })).status, 409);
+  const { canonicalJson } = await import("../src/api/mcp/canonicalJson");
+  const alteredProposal = { ...handoff.proposal, context: { changed: true } };
+  const alteredHash = createHash("sha256").update(canonicalJson(alteredProposal)).digest("hex");
+  assert.equal((await deliver({ ...handoff, proposal: alteredProposal, proposalHash: alteredHash })).status, 409);
+  assert.equal(binding().approval_request_id, null);
+  const { McpApprovalOutbox } = await import("../../navigator-ai/src/domain/stores/mcpApprovalOutbox");
+  const { McpApprovalDelivery } = await import("../../navigator-ai/src/services/mcpApprovalDelivery");
+  const worker = new McpApprovalDelivery(new McpApprovalOutbox(navigatorDb), {
+    foundationUrl: `http://127.0.0.1:${(foundationServer.address() as AddressInfo).port}`,
+    foundationApiKey: foundationKey, ingressIdHeader: "x-ingress-id", ingressId: "foundation-ingress", secret: handoffSecret
+  });
+  assert.deepEqual(await worker.deliverOne(), { status: "delivered", approvalRequestId: approvalId });
+  assert.equal(binding().approval_request_id, approvalId);
+  assert.equal((await deliver(legacyHandoff)).status, 200);
+  assert.equal((await deliver({ ...handoff, approvalRequestId: randomUUID() })).status, 409);
+  const journal = db.prepare("SELECT handoff_hash FROM mcp_approved_execution WHERE approval_request_id = ?")
+    .get(approvalId) as { handoff_hash: string };
+  assert.equal(journal.handoff_hash, createHash("sha256").update(canonicalJson(legacyHandoff)).digest("hex"));
+  const retry = await invoke();
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.result.approvalRequestId, approvalId);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM event WHERE entity_id = ? AND event_type = 'assignment.activated'")
+    .get(id) as { count: number }).count, 1);
+  governanceMode = "allow";
+});
+
+test("verified Mesh identity and active H2R authority permit the reviewed position lookup", async () => {
+  mode = "allow";
+  checked = [];
+  const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-1")}`)
+    .set("x-actor-id", "EMP-SPOOF").set("x-mcp-actor-id", "EMP-SPOOF").send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.functionName, body.functionName);
+  assert.equal(result.body.result.candidates[0].label, "MCP Analyst");
+  assert.equal(result.body.result.ambiguous, false);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-1", action: "read", domain: "H2R", context: { requesterId: "EMP-1", resourceType: "position" }
+  }]);
+});
+
+test("my-work tool returns only assigned eligible pending approvals with bounded pagination", async () => {
+  const { McpApprovalStore } = await import("../../navigator-ai/src/domain/stores/mcpApprovalStore");
+  const store = new McpApprovalStore(navigatorDb);
+  const create = (key: string, approver: string) => store.create({
+    proposal: {
+      toolName: "h2r_activate_assignment", input: { assignmentId }, requesterId: "EMP-1",
+      domain: "H2R", entityType: "Assignment", entityId: assignmentId, riskLevel: "Medium",
+      contractVersion: "1", context: {}, decisionSnapshot: {}
+    },
+    idempotencyKey: key, requiredTier: 3, reasons: ["approval needed"], approvers: [approver]
+  }).approvalRequestId;
+  const ids = ["my-work-1", "my-work-2", "my-work-3"].map((key) => create(key, "EMP-MY-WORK"));
+  create("my-work-other", "EMP-OTHER");
+  const rejected = create("my-work-rejected", "EMP-MY-WORK");
+  store.resolve({ approvalRequestId: rejected, approverId: "EMP-MY-WORK",
+    currentlyEligibleApprovers: ["EMP-MY-WORK"], decision: "REJECTED" });
+  const invoke = (actor: string, parameters: Record<string, unknown> = {}) =>
+    request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token(actor)}`).set("x-actor-id", "EMP-OTHER")
+      .set("x-mcp-navigator-assertion-signature", "spoofed")
+      .send({ functionName: "erp_get_my_work", input: parameters });
+  eligibleApprovers = ["EMP-MY-WORK", "EMP-OTHER"];
+  try {
+    const first = await invoke("EMP-MY-WORK", { limit: 1 });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.headers["cache-control"], "no-store");
+    assert.equal(first.body.result.approvals.length, 1);
+    assert.ok(first.body.result.nextCursor);
+    const second = await invoke("EMP-MY-WORK", { limit: 1, cursor: first.body.result.nextCursor });
+    const third = await invoke("EMP-MY-WORK", { limit: 1, cursor: second.body.result.nextCursor });
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.equal(third.status, 200, JSON.stringify(third.body));
+    assert.equal(third.body.result.nextCursor, null);
+    assert.deepEqual(new Set([first, second, third].map((page) => page.body.result.approvals[0].approvalRequestId)), new Set(ids));
+    assert.equal(first.body.result.approvals[0].proposal, undefined);
+    assert.equal(first.body.result.approvals[0].input, undefined);
+    const unassigned = await invoke("EMP-UNASSIGNED");
+    assert.equal(unassigned.status, 200);
+    assert.deepEqual(unassigned.body.result.approvals, []);
+    eligibleApprovers = ["EMP-OTHER"];
+    assert.deepEqual((await invoke("EMP-MY-WORK")).body.result.approvals, []);
+    eligibleApprovers = ["EMP-MY-WORK"];
+    eligibilityFailure = true;
+    assert.equal((await invoke("EMP-MY-WORK")).status, 503);
+    eligibilityFailure = false;
+    for (const parameters of [{ limit: 0 }, { limit: 101 }, { cursor: "bad!" }, { actorId: "EMP-OTHER" }]) {
+      assert.equal((await invoke("EMP-MY-WORK", parameters)).status, 400);
+    }
+    assert.equal((await invoke("EMP-MY-WORK", { cursor: "bad" })).status, 400);
+    assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-MY-WORK")}`)
+      .send({ functionName: "erp_get_my_work", input: {}, dryRun: true })).status, 400);
+    assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("x-actor-id", "EMP-MY-WORK").send({ functionName: "erp_get_my_work", input: {} })).status, 401);
+    assert.equal((await request(foundationApp).post("/api/v1/mcp/invoke")
+      .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+      .send({ functionName: "erp_get_my_work", input: {} })).status, 503);
+  } finally {
+    eligibleApprovers = ["EMP-APPROVER"];
+    eligibilityFailure = false;
+  }
+});
+
+test("my-work delegated Navigator assertions bind actor and page and expire", async () => {
+  const body = { functionName: "erp_get_my_work", input: { limit: 1 } };
+  const actor = "EMP-MY-WORK";
+  const sign = (time: string, signedActor: string, limit: number, cursor: string | null = null) => ({
+    "x-mcp-navigator-assertion-time": time,
+    "x-mcp-navigator-assertion-signature": createHmac("sha256", approvalSecret)
+      .update(JSON.stringify(["navigator-mcp-approval-read-v1", time, signedActor, "list", limit, cursor])).digest("hex")
+  });
+  const time = String(Date.now());
+  const invoke = (navHeaders: Record<string, string>) => request(foundationApp).post("/api/v1/mcp/v2/invoke")
+    .set(headers(body, actor)).set(navHeaders).send(body);
+  assert.equal((await invoke({})).status, 401);
+  assert.equal((await invoke(sign(time, "EMP-OTHER", 1))).status, 401);
+  assert.equal((await invoke(sign(time, actor, 2))).status, 401);
+  assert.equal((await invoke(sign(time, actor, 1, "other"))).status, 401);
+  assert.equal((await invoke({ ...sign(time, actor, 1), "x-mcp-navigator-assertion-signature": "0".repeat(64) })).status, 401);
+  assert.equal((await invoke(sign(String(Date.now() - 6 * 60 * 1000), actor, 1))).status, 401);
+  assert.equal((await invoke(sign(time, actor, 1))).status, 200);
+});
+
+test("assignment next steps use current graph, authority and governance without creating a proposal", async () => {
+  const invoke = (input: Record<string, unknown> = { entityType: "Assignment", entityId: assignmentId }) =>
+    request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).set("x-actor-id", "EMP-SPOOF")
+      .send({ functionName: "erp_get_next_steps", input });
+  const proposalCount = () => (navigatorDb.prepare("SELECT COUNT(*) AS count FROM navigator_mcp_approval").get() as { count: number }).count;
+  const initialProposals = proposalCount();
+  checked = [];
+  governanceMode = "approval";
+  try {
+    let response = await invoke();
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.deepEqual(response.body.result.entity, { type: "Assignment", id: assignmentId, state: "Planned" });
+    assert.deepEqual(response.body.result.actor, { id: "EMP-1", tier: 2, domain: "H2R" });
+    assert.deepEqual(response.body.result.steps[0], {
+      tool: "h2r_activate_assignment", kind: "write", risk: "Medium",
+      inputHints: { assignmentId }, availability: "NEEDS_APPROVAL", actorTier: 2, requiredTier: 3,
+      governanceMode: "REQUEST_APPROVAL", reasons: [], eligibleApprovers: ["EMP-APPROVER"], eligibleApproversTruncated: false
+    });
+    assert.deepEqual(checked.map((item) => item.action), ["read", "activate"]);
+    assert.equal(checked[1].actorId, "EMP-1");
+    governanceMode = "allow";
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].availability, "NEEDS_APPROVAL");
+    assert.equal(response.body.result.steps[0].governanceMode, "EXECUTE");
+    governanceMode = "escalation";
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].requiredTier, 4);
+    governanceMode = "deny";
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].availability, "BLOCKED_GOVERNANCE");
+    assert.equal(response.body.result.steps[0].governanceMode, "REJECT");
+    governanceMode = "approval";
+    mode = "tier0";
+    governanceChecked = [];
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].availability, "BLOCKED_AUTHORITY");
+    assert.equal(response.body.result.actor.tier, 0);
+    assert.equal(governanceChecked.length, 0);
+    mode = "allow";
+    eligibleApprovers = [];
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].availability, "BLOCKED_APPROVAL");
+    assert.deepEqual(response.body.result.steps[0].eligibleApprovers, []);
+    eligibleApprovers = Array.from({ length: 101 }, (_, index) => `EMP-${index}`);
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].eligibleApprovers.length, 100);
+    assert.equal(response.body.result.steps[0].eligibleApproversTruncated, true);
+    assert.equal(proposalCount(), initialProposals);
+    assert.equal((db.prepare("SELECT state FROM h2r_assignment WHERE assignment_id = ?").get(assignmentId) as { state: string }).state, "Planned");
+    assert.equal((await invoke({ entityType: "Requisition", entityId: assignmentId })).status, 400);
+    assert.equal((await invoke({ entityType: "Assignment", entityId: assignmentId, actorId: "EMP-OTHER" })).status, 400);
+    assert.equal((await invoke({ entityType: "Assignment", entityId: "missing" })).status, 404);
+    assert.equal((await request(foundationApp).post("/api/v1/mcp/invoke")
+      .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+      .send({ functionName: "erp_get_next_steps", input: { entityType: "Assignment", entityId: assignmentId } })).status, 503);
+  } finally {
+    mode = "allow";
+    governanceMode = "allow";
+    eligibleApprovers = ["EMP-APPROVER"];
+  }
+});
+
+test("assignment next steps fail closed on graph, policy and state changes", async () => {
+  const invoke = () => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`)
+    .send({ functionName: "erp_get_next_steps", input: { entityType: "Assignment", entityId: assignmentId } });
+  try {
+    graphMode = "missing";
+    let response = await invoke();
+    assert.equal(response.body.result.steps[0].availability, "BLOCKED_STATE");
+    for (const [testMode, status] of [["stale", 409], ["malformed", 502], ["bad-link", 502], ["error", 503], ["changed", 409]] as const) {
+      graphMode = testMode;
+      assert.equal((await invoke()).status, status, testMode);
+      if (testMode === "changed") db.prepare("UPDATE h2r_assignment SET state = 'Planned' WHERE assignment_id = ?").run(assignmentId);
+    }
+    graphMode = "normal";
+    db.prepare("UPDATE h2r_assignment SET state = 'Active' WHERE assignment_id = ?").run(assignmentId);
+    response = await invoke();
+    assert.equal(response.body.result.steps[0].availability, "BLOCKED_STATE");
+    db.prepare("UPDATE h2r_assignment SET state = 'Planned' WHERE assignment_id = ?").run(assignmentId);
+    readMode = "denied";
+    assert.equal((await invoke()).status, 403);
+    readMode = "allow";
+    mode = "malformed";
+    assert.equal((await invoke()).status, 502);
+    mode = "allow";
+    governanceMode = "malformed";
+    assert.equal((await invoke()).status, 502);
+    governanceMode = "allow";
+    eligibilityFailure = true;
+    assert.equal((await invoke()).status, 503);
+  } finally {
+    graphMode = "normal";
+    mode = "allow";
+    readMode = "allow";
+    governanceMode = "allow";
+    eligibilityFailure = false;
+    db.prepare("UPDATE h2r_assignment SET state = 'Planned' WHERE assignment_id = ?").run(assignmentId);
+  }
+});
+
+test("my-work rejects malformed Navigator responses and does not follow redirects", async () => {
+  const { createMcpV2Router } = await import("../src/api/mcp/mcpV2.routes");
+  const { loadConfig } = await import("../src/config/env");
+  const { mcpRegistry, invokeMcpTool } = await import("../src/api/mcp/mcp.routes");
+  const { toProblem } = await import("../src/utils/errors");
+  const fake = express();
+  let mode: "invalid" | "too-many" | "redirect" = "invalid";
+  let redirected = false;
+  const approval = {
+    approvalRequestId: randomUUID(), requesterId: "EMP-1", domain: "H2R", toolName: "h2r_activate_assignment",
+    entityType: "Assignment", entityId: assignmentId, riskLevel: "Medium", requiredTier: 3, createdAt: new Date().toISOString()
+  };
+  fake.get("/api/v1/mcp-approvals", (_req, res) => {
+    if (mode === "redirect") return res.redirect("/stolen");
+    if (mode === "too-many") return res.json({ approvals: [approval, approval], nextCursor: null });
+    return res.json({ approvals: [{ ...approval, input: { confidential: true } }], nextCursor: null });
+  });
+  fake.get("/stolen", (_req, res) => { redirected = true; res.json({ approvals: [], nextCursor: null }); });
+  const fakeServer = fake.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => fakeServer.once("listening", resolve));
+  const config = { ...loadConfig(), navigatorUrl: `http://127.0.0.1:${(fakeServer.address() as AddressInfo).port}` };
+  const app = express();
+  app.use(express.json(), createMcpV2Router({ config, registry: mcpRegistry, invoke: invokeMcpTool }));
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const problem = toProblem(error);
+    res.status(problem.status).json(problem.body);
+  });
+  const body = { functionName: "erp_get_my_work", input: { limit: 1 } };
+  const invoke = () => request(app).post("/invoke").set(headers(body, "EMP-MY-WORK"))
+    .set("x-mcp-navigator-assertion-time", String(Date.now()))
+    .set("x-mcp-navigator-assertion-signature", "0".repeat(64)).send(body);
+  try {
+    assert.equal((await invoke()).status, 502);
+    mode = "too-many";
+    assert.equal((await invoke()).status, 502);
+    mode = "redirect";
+    assert.equal((await invoke()).status, 503);
+    assert.equal(redirected, false);
+  } finally {
+    await new Promise<void>((resolve, reject) => fakeServer.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("employee lookup returns only minimal candidates and never guesses between names", async () => {
+  const { createEmployee } = await import("../src/domain/h2r/employee/employeeService");
+  const first = createEmployee({ name: "MCP Lookup Alice", email: "mcp-alice-one@example.test" });
+  const second = createEmployee({ name: "MCP Lookup Alice Jones", email: "mcp-alice-two@example.test" });
+  const invoke = (input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).set("x-actor-id", "EMP-SPOOF")
+      .send({ functionName: "h2r_find_employee", input, ...extra });
+  readMode = "allow";
+  checked = [];
+  const unique = await invoke({ text: first.employee_id });
+  assert.equal(unique.status, 200, JSON.stringify(unique.body));
+  assert.equal(unique.headers["cache-control"], "no-store");
+  assert.equal(unique.body.result.resolved, first.employee_id);
+  assert.equal(unique.body.result.ambiguous, false);
+  assert.deepEqual(unique.body.result.candidates, [{ id: first.employee_id, label: "MCP Lookup Alice", score: 1 }]);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-1", action: "read", domain: "H2R", context: { requesterId: "EMP-1", resourceType: "employee" }
+  }]);
+
+  const multiple = await invoke({ text: "MCP Lookup Alice", limit: 1 });
+  assert.equal(multiple.status, 200);
+  assert.equal(multiple.body.result.candidates.length, 1);
+  assert.equal(multiple.body.result.ambiguous, true);
+  assert.equal(multiple.body.result.resolved, undefined);
+  const all = await invoke({ text: "MCP Lookup Alice" });
+  assert.deepEqual(new Set(all.body.result.candidates.map((candidate: { id: string }) => candidate.id)),
+    new Set([first.employee_id, second.employee_id]));
+  for (const candidate of all.body.result.candidates) {
+    assert.deepEqual(Object.keys(candidate).sort(), ["id", "label", "score"]);
+  }
+  assert.equal(JSON.stringify(all.body.result).includes("@example.test"), false);
+  const none = await invoke({ text: "MCP Lookup Alice%" });
+  assert.deepEqual(none.body.result.candidates, []);
+  assert.equal(none.body.result.resolved, undefined);
+  assert.equal((await invoke({ text: "Alice", fields: ["email"] })).status, 400);
+  assert.equal((await invoke({ text: "Alice", limit: 26 })).status, 400);
+  assert.equal((await invoke({ text: "Alice" }, { dryRun: true })).status, 400);
+});
+
+test("employee lookup fails closed when read authority is absent or invalid", async () => {
+  const body = { functionName: "h2r_find_employee", input: { text: "MCP Lookup Alice" } };
+  assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("x-actor-id", "EMP-1").send(body)).status, 401);
+  try {
+    for (const [testMode, status] of [["tier0", 403], ["denied", 403], ["contradictory", 403], ["error", 503], ["malformed", 502]] as const) {
+      readMode = testMode;
+      const response = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`).send(body);
+      assert.equal(response.status, status, testMode);
+      assert.equal(response.body.result, undefined);
+      assert.equal(response.headers["cache-control"], "no-store");
+    }
+  } finally {
+    readMode = "allow";
+  }
+});
+
+test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
+  const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
+  assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("x-actor-id", "EMP-1").send(body)).status, 401);
+  assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke")
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(body)).status, 401);
+  const endpoint = "/api/v1/mcp/v2/invoke";
+  assert.equal((await request(foundationApp).post(endpoint).set("x-api-key", foundationKey)
+    .set("x-ingress-id", "foundation-ingress").set("x-actor-id", "EMP-1").send(body)).status, 401);
+  assert.equal((await request(foundationApp).post(endpoint).set(headers(body))
+    .send({ ...body, input: { text: "changed" } })).status, 401);
+  assert.equal((await request(foundationApp).post(endpoint).set(headers(body)).set("x-mcp-actor-id", "EMP-2").send(body)).status, 401);
+  assert.equal((await request(foundationApp).post(endpoint)
+    .set(headers(body, "EMP-1", String(Date.now() - 6 * 60 * 1000))).send(body)).status, 401);
+  assert.equal((await request(foundationApp).post(endpoint).set(headers(body, "EMP-1", String(Date.now()), "wrong")).send(body)).status, 401);
+  const dryRun = { functionName: "h2r_activate_assignment", input: { assignmentId }, dryRun: true };
+  assert.equal((await request(foundationApp).post(endpoint).set(headers(dryRun))
+    .send({ ...dryRun, dryRun: false })).status, 401);
+});
+
+test("Authority denials, zero-tier decisions and failures do not expose results", async () => {
+  const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
+  for (const [testMode, status] of [["tier0", 403], ["denied", 403], ["contradictory", 403], ["error", 503], ["malformed", 502]] as const) {
+    readMode = testMode;
+    const response = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).send(body);
+    assert.equal(response.status, status, testMode);
+    assert.equal(response.body.result, undefined);
+  }
+  readMode = "allow";
+});
+
+test("unreviewed reads and other writes remain disabled on MCP v2", async () => {
+  checked = [];
+  for (const functionName of ["h2r_get_employee", "p2p_approve_requisition", "h2r_create_position"]) {
+    const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName, input: {} });
+    assert.equal(result.status, 503, functionName);
+    assert.equal(result.body.title, "mcp_tool_not_ready");
+  }
+  assert.equal(checked.length, 0);
+});
+
+test("assignment activation dry-run uses current server facts and does not execute", async () => {
+  mode = "allow";
+  governanceMode = "approval";
+  checked = [];
+  governanceChecked = [];
+  const body = {
+    functionName: "h2r_activate_assignment",
+    input: { assignmentId },
+    dryRun: true
+  };
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.result.status, "DRY_RUN");
+  assert.equal(result.body.result.availability, "NEEDS_APPROVAL");
+  assert.equal(result.body.result.requiredTier, 3);
+  assert.deepEqual(result.body.result.preview.input, { assignmentId });
+  assert.equal(checked.length, 2);
+  assert.equal(checked[0].action, "read");
+  assert.equal(checked[1].actorId, "EMP-1");
+  assert.equal(checked[1].action, "activate");
+  const context = checked[1].context as Record<string, unknown>;
+  assert.equal(context.requesterId, "EMP-1");
+  assert.equal(context.employeeId, employeeId);
+  assert.equal(context.positionId, positionId);
+  assert.equal(context.state, "Planned");
+  assert.deepEqual(governanceChecked[0].context, context);
+  assert.equal((db.prepare("SELECT state FROM h2r_assignment WHERE assignment_id = ?").get(assignmentId) as { state: string }).state, "Planned");
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM event WHERE entity_id = ? AND event_type = 'assignment.activated'")
+    .get(assignmentId) as { count: number }).count, 0);
+  const spoofed = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`)
+    .send({ ...body, input: { assignmentId, employeeId: "spoofed", requesterId: "spoofed" } });
+  assert.equal(spoofed.status, 400);
+  assert.equal(checked.length, 3);
+  governanceMode = "allow";
+});
+
+test("assignment dry-run enforces authority and governance decisions", async () => {
+  const body = { functionName: "h2r_activate_assignment", input: { assignmentId }, dryRun: true };
+  const invoke = () => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(body);
+  for (const authorityMode of ["denied", "tier0", "contradictory"] as const) {
+    mode = authorityMode;
+    governanceChecked = [];
+    const response = await invoke();
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result.availability, "BLOCKED_AUTHORITY");
+    assert.equal(governanceChecked.length, 0);
+  }
+  for (const [authorityMode, status] of [["error", 503], ["malformed", 502]] as const) {
+    mode = authorityMode;
+    assert.equal((await invoke()).status, status, authorityMode);
+  }
+  mode = "allow";
+  governanceMode = "deny";
+  assert.equal((await invoke()).body.result.availability, "BLOCKED_GOVERNANCE");
+  governanceMode = "escalation";
+  const escalation = await invoke();
+  assert.equal(escalation.body.result.availability, "NEEDS_APPROVAL");
+  assert.equal(escalation.body.result.requiredTier, 4);
+  governanceMode = "allow";
+  const allowed = await invoke();
+  assert.equal(allowed.body.result.availability, "NEEDS_APPROVAL");
+  assert.equal(allowed.body.result.requiredTier, 2);
+  for (const [testMode, status] of [["error", 503], ["malformed", 502], ["invalid", 502], ["skipped", 503]] as const) {
+    governanceMode = testMode;
+    assert.equal((await invoke()).status, status, testMode);
+  }
+  governanceMode = "allow";
+});
+
+test("assignment dry-run detects missing or changed entity state", async () => {
+  const invoke = (id: string) => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`)
+    .send({ functionName: "h2r_activate_assignment", input: { assignmentId: id }, dryRun: true });
+  readMode = "denied";
+  assert.equal((await invoke("missing")).status, 403);
+  assert.equal((await invoke(assignmentId)).status, 403);
+  readMode = "allow";
+  assert.equal((await invoke("missing")).status, 404);
+  governanceMode = "changed";
+  try {
+    const response = await invoke(assignmentId);
+    assert.equal(response.status, 409);
+    assert.equal(response.body.title, "entity_changed");
+  } finally {
+    db.prepare("UPDATE h2r_assignment SET department = ? WHERE assignment_id = ?").run("Finance", assignmentId);
+    governanceMode = "allow";
+  }
+  db.prepare("UPDATE h2r_assignment SET state = ? WHERE assignment_id = ?").run("Active", assignmentId);
+  try {
+    assert.equal((await invoke(assignmentId)).status, 409);
+  } finally {
+    db.prepare("UPDATE h2r_assignment SET state = ? WHERE assignment_id = ?").run("Planned", assignmentId);
+  }
+});
+
+test("Mesh refuses default JWT keys and missing, short or reused assertion secrets", async () => {
+  const { createApp } = await import("../../mesh-gateway/src/app");
+  const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
+  for (const config of [
+    { ...meshConfig, mcpMeshAssertionSecret: undefined },
+    { ...meshConfig, mcpMeshAssertionSecret: "short" },
+    { ...meshConfig, meshAssertionSecret: secret },
+    { ...meshConfig, jwtSigningSecret: "change-me-signing-secret" }
+  ]) {
+    const app = createApp({ config });
+    const result = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1", config.jwtSigningSecret)}`).send(body);
+    assert.equal(result.status, 503);
+  }
+  for (const approvalAssertionSecret of [undefined, "short"]) {
+    const app = createApp({ config: { ...meshConfig, meshAssertionSecret: approvalAssertionSecret } });
+    const result = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "erp_get_my_work", input: {} });
+    assert.equal(result.status, 503);
+  }
+});
+
+test("Foundation rejects reused secrets and missing Authority configuration", async () => {
+  const { createMcpV2Router } = await import("../src/api/mcp/mcpV2.routes");
+  const { loadConfig } = await import("../src/config/env");
+  const { mcpRegistry, invokeMcpTool } = await import("../src/api/mcp/mcp.routes");
+  const { toProblem } = await import("../src/utils/errors");
+  const baseConfig = loadConfig();
+  const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
+  for (const config of [
+    { ...baseConfig, mcpMeshAssertionSecret: undefined },
+    { ...baseConfig, mcpMeshAssertionSecret: "short" },
+    { ...baseConfig, meshAssertionSecret: secret },
+    { ...baseConfig, foundationMcpProposalSecret: secret },
+    { ...baseConfig, navigatorMcpHandoffSecret: secret },
+    { ...baseConfig, authorityEngineUrl: undefined }
+  ]) {
+    const app = express();
+    app.use(express.json(), createMcpV2Router({ config, registry: mcpRegistry, invoke: invokeMcpTool }));
+    app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      const problem = toProblem(error);
+      res.status(problem.status).json(problem.body);
+    });
+    const result = await request(app).post("/invoke").set(headers(body)).send(body);
+    assert.equal(result.status, 503);
+    assert.equal(result.body.title, config.authorityEngineUrl ? "mcp_assertion_not_configured" : "authority_not_configured");
+  }
+  const app = express();
+  app.use(express.json(), createMcpV2Router({
+    config: { ...baseConfig, pgeUrl: undefined }, registry: mcpRegistry, invoke: invokeMcpTool
+  }));
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const problem = toProblem(error);
+    res.status(problem.status).json(problem.body);
+  });
+  const nextSteps = { functionName: "erp_get_next_steps", input: { entityType: "Assignment", entityId: assignmentId } };
+  const unavailable = await request(app).post("/invoke").set(headers(nextSteps)).send(nextSteps);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.body.title, "pge_not_configured");
+});
+
+test("Mesh rejects a malformed success from Foundation", async () => {
+  const fake = express();
+  fake.use(express.json());
+  fake.post("/api/v1/mcp/v2/invoke", (req, res) => {
+    if (req.body.functionName === "h2r_activate_assignment") {
+      return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
+    }
+    if (req.body.functionName === "h2r_find_employee") {
+      const text = req.body.input.text as string;
+      return res.json({
+        functionName: req.body.functionName,
+        internal: "do not forward",
+        result: {
+          table: "h2r_employee", query: text === "wrong-query" ? "other" : text,
+          candidates: [{ id: "EMP-1", label: "Alice", score: 1, ...(text === "private" ? { email: "private@example.test" } : {}) }],
+          ambiguous: text === "contradictory", resolved: "EMP-1"
+        }
+      });
+
+    }
+    if (req.body.functionName === "erp_get_my_work") {
+      return res.json({ functionName: req.body.functionName, result: { approvals: [{}], nextCursor: null } });
+    }
+    if (req.body.functionName === "erp_get_next_steps") {
+      return res.json({ functionName: req.body.functionName, result: {
+        entity: { type: "Assignment", id: req.body.input.entityId, state: "Planned" },
+        actor: { id: "EMP-1", tier: 0, domain: "H2R" },
+        steps: [{
+          tool: "h2r_activate_assignment", kind: "write", risk: "Medium",
+          inputHints: { assignmentId: req.body.input.entityId }, availability: "NEEDS_APPROVAL",
+          actorTier: 0, requiredTier: 3, governanceMode: "REQUEST_APPROVAL", reasons: [],
+          eligibleApprovers: ["EMP-APPROVER"], eligibleApproversTruncated: false
+        }]
+      } });
+    }
+    return res.json({ functionName: "h2r_find_position" });
+  });
+  const server = fake.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  try {
+    const { createApp } = await import("../../mesh-gateway/src/app");
+    const app = createApp({ config: {
+      ...meshConfig, foundationAdapterBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    } });
+    const result = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`)
+      .send({ functionName: "h2r_find_position", input: { text: "MCP Analyst" } });
+    assert.equal(result.status, 502);
+    assert.equal(result.body.title, "invalid_foundation_response");
+    const malformedProposal = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`)
+      .send({ functionName: "h2r_activate_assignment", input: { assignmentId }, idempotencyKey: "key" });
+    assert.equal(malformedProposal.status, 502);
+    assert.equal(malformedProposal.body.title, "invalid_foundation_response");
+    for (const text of ["private", "wrong-query", "contradictory"]) {
+      const employee = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`)
+        .send({ functionName: "h2r_find_employee", input: { text } });
+      assert.equal(employee.status, 502, text);
+      assert.equal(JSON.stringify(employee.body).includes("private@example.test"), false);
+    }
+    const employee = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`)
+      .send({ functionName: "h2r_find_employee", input: { text: "valid" } });
+    assert.equal(employee.status, 200);
+    assert.equal(employee.body.internal, undefined);
+    const work = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "erp_get_my_work", input: {} });
+    assert.equal(work.status, 502);
+    const steps = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`)
+      .send({ functionName: "erp_get_next_steps", input: { entityType: "Assignment", entityId: assignmentId } });
+    assert.equal(steps.status, 502);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("stateless MCP protocol negotiates and exposes only reviewed tools through Mesh", async () => {
+  const endpoint = "/mesh/mcp-v2/rpc";
+  const post = (body: unknown, version = "2025-06-18") => request(meshApp).post(endpoint)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("Accept", "application/json, text/event-stream").set("MCP-Protocol-Version", version).send(body);
+  const initialize = {
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }
+  };
+  const initialized = await post(initialize);
+  assert.equal(initialized.status, 200, JSON.stringify(initialized.body));
+  assert.equal(initialized.body.result.protocolVersion, "2025-06-18");
+  assert.equal(initialized.headers["mcp-session-id"], undefined);
+  assert.equal(initialized.headers["cache-control"], "no-store");
+  const notification = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+  assert.equal(notification.status, 202);
+  assert.equal(notification.text, "");
+  const get = await request(meshApp).get(endpoint).set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-RPC")}`).set("Accept", "text/event-stream");
+  assert.equal(get.status, 405);
+
+  const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  assert.equal(listing.status, 200, JSON.stringify(listing.body));
+  assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position"
+  ]);
+  const filtered = await request(meshApp).post(`${endpoint}?domain=h2r&entity=assignment`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
+  assert.deepEqual(filtered.body.result.tools.map((tool: { name: string }) => tool.name), ["h2r_activate_assignment"]);
+  const schema = filtered.body.result.tools[0].inputSchema;
+  assert.equal(schema.additionalProperties, false);
+  assert.ok(schema.properties.dryRun);
+  assert.ok(schema.properties.idempotencyKey);
+
+  const lookup = await post({ jsonrpc: "2.0", id: 4, method: "tools/call",
+    params: { name: "h2r_find_position", arguments: { text: "MCP Analyst" } } });
+  assert.equal(lookup.status, 200, JSON.stringify(lookup.body));
+  assert.equal(lookup.body.result.structuredContent.table, "h2r_position");
+  assert.deepEqual(JSON.parse(lookup.body.result.content[0].text), lookup.body.result.structuredContent);
+  const myWork = await post({ jsonrpc: "2.0", id: 5, method: "tools/call",
+    params: { name: "erp_get_my_work", arguments: { limit: 1 } } });
+  assert.equal(myWork.status, 200, JSON.stringify(myWork.body));
+  assert.ok(Array.isArray(myWork.body.result.structuredContent.approvals));
+  const preview = await post({ jsonrpc: "2.0", id: 6, method: "tools/call",
+    params: { name: "h2r_activate_assignment", arguments: { assignmentId, dryRun: true } } });
+  assert.equal(preview.body.result.structuredContent.status, "DRY_RUN", JSON.stringify(preview.body));
+  const steps = await post({ jsonrpc: "2.0", id: 14, method: "tools/call",
+    params: { name: "erp_get_next_steps", arguments: { entityType: "Assignment", entityId: assignmentId } } });
+  assert.equal(steps.body.result.structuredContent.actor.id, "EMP-RPC", JSON.stringify(steps.body));
+  const proposalMessage = { jsonrpc: "2.0", id: 7, method: "tools/call",
+    params: { name: "h2r_activate_assignment", arguments: { assignmentId, idempotencyKey: "rpc-proposal" } } };
+  const proposal = await post(proposalMessage);
+  assert.equal(proposal.body.result.structuredContent.status, "PROPOSED", JSON.stringify(proposal.body));
+  const retry = await post(proposalMessage);
+  assert.equal(retry.body.result.structuredContent.approvalRequestId, proposal.body.result.structuredContent.approvalRequestId);
+  assert.equal((db.prepare("SELECT state FROM h2r_assignment WHERE assignment_id = ?").get(assignmentId) as { state: string }).state, "Planned");
+
+  readMode = "denied";
+  try {
+    const denied = await post({ jsonrpc: "2.0", id: 8, method: "tools/call",
+      params: { name: "h2r_find_employee", arguments: { text: "Test" } } });
+    assert.equal(denied.body.result.isError, true);
+    assert.equal(JSON.parse(denied.body.result.content[0].text).code, "read_forbidden");
+  } finally {
+    readMode = "allow";
+  }
+  const unknown = await post({ jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "h2r_create_position", arguments: {} } });
+  assert.equal(unknown.body.error.code, -32602);
+  const missingKey = await post({ jsonrpc: "2.0", id: 10, method: "tools/call",
+    params: { name: "h2r_activate_assignment", arguments: { assignmentId } } });
+  assert.equal(missingKey.body.error.code, -32602);
+  assert.equal((await post({ jsonrpc: "2.0", id: 11, method: "tools/list" }, "invalid")).status, 400);
+  assert.equal((await post([{ jsonrpc: "2.0", id: 12, method: "ping" }])).status, 400);
+  assert.equal((await post({ jsonrpc: "2.0", id: 13, method: "missing" })).body.error.code, -32601);
+});
+
+test("MCP protocol rejects forged assertions, origins, malformed JSON and unauthenticated calls", async () => {
+  const body = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  const endpoint = "/mesh/mcp-v2/rpc";
+  assert.equal((await request(meshApp).post(endpoint).set("x-api-key", meshKey).send(body)).status, 401);
+  assert.equal((await request(meshApp).post(endpoint).set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-RPC")}`).set("Origin", "https://evil.example").send(body)).status, 403);
+  assert.equal((await request(meshApp).get(endpoint).set("Origin", "null")).status, 403);
+  const malformed = await request(meshApp).post(endpoint).set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-RPC")}`).set("Content-Type", "application/json").send('{"jsonrpc":');
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.body.error.code, -32700);
+  const payload = { message: body, domain: "h2r", entity: null, protocolVersion: "2025-06-18" };
+  const timestamp = String(Date.now());
+  const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  const signature = createHmac("sha256", secret)
+    .update(JSON.stringify(["foundation-mcp-rpc-v1", timestamp, "EMP-RPC", hash])).digest("hex");
+  const foundation = () => request(foundationApp).post("/api/v1/mcp/rpc?domain=h2r")
+    .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+    .set("x-mcp-actor-id", "EMP-RPC").set("x-mcp-assertion-time", timestamp)
+    .set("x-mcp-assertion-signature", signature).set("MCP-Protocol-Version", "2025-06-18");
+  assert.equal((await foundation().send(body)).status, 200);
+  assert.equal((await foundation().send({ ...body, method: "ping" })).status, 401);
+  assert.equal((await foundation().set("x-mcp-actor-id", "EMP-OTHER").send(body)).status, 401);
+  assert.equal((await foundation().set("MCP-Protocol-Version", "2025-03-26").send(body)).status, 401);
+  assert.equal((await foundation().set("Origin", "https://evil.example").send(body)).status, 403);
+  assert.equal((await request(foundationApp).post("/api/v1/mcp/rpc?domain=p2p")
+    .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+    .set("x-mcp-actor-id", "EMP-RPC").set("x-mcp-assertion-time", timestamp)
+    .set("x-mcp-assertion-signature", signature).set("MCP-Protocol-Version", "2025-06-18").send(body)).status, 401);
+  assert.equal((await foundation().set("x-mcp-assertion-time", String(Date.now() - 6 * 60_000)).send(body)).status, 401);
+});
+
+test("official MCP client can initialize, list and call tools over stateless HTTP", async () => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const server = meshApp.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const client = new Client({ name: "integration-test", version: "1" });
+  try {
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mesh/mcp-v2/rpc`),
+      { requestInit: { headers: { "x-api-key": meshKey, Authorization: `Bearer ${token("EMP-SDK")}` } } }
+    );
+    await client.connect(transport);
+    const list = await client.listTools();
+    assert.ok(list.tools.some((tool) => tool.name === "h2r_find_position"));
+    const result = await client.callTool({ name: "h2r_find_position", arguments: { text: "MCP Analyst" } });
+    assert.equal(result.isError, undefined);
+    assert.equal(result.structuredContent?.table, "h2r_position");
+  } finally {
+    await client.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("MCP protocol enforces a per-actor invocation limit", async () => {
+  const invoke = (actor: string) => request(meshApp).post("/mesh/mcp-v2/rpc")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(actor)}`)
+    .set("MCP-Protocol-Version", "2025-06-18")
+    .send({ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "h2r_find_position", arguments: { text: "MCP Analyst", limit: 1 } } });
+  for (let i = 0; i < 60; i++) {
+    const result = await invoke("EMP-RATE");
+    assert.equal(result.status, 200, `call ${i + 1}: ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.result.isError, undefined);
+  }
+  const limited = await invoke("EMP-RATE");
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.title, "mcp_rate_limited");
+  assert.ok(Number(limited.headers["retry-after"]) > 0);
+  assert.equal((await invoke("EMP-RATE-OTHER")).status, 200);
+});
+
+test("Mesh rejects invalid protocol responses and mismatched tool data", async () => {
+  const fake = express();
+  fake.use(express.json());
+  fake.post("/api/v1/mcp/rpc", (req, res) => {
+    if (req.body.method === "tools/list") {
+      return res.json({ jsonrpc: "2.0", id: req.body.id, result: { tools: [
+        { name: "erp_get_my_work", description: "incorrect domain", inputSchema: { type: "object" } }
+      ] } });
+    }
+    return res.json({ jsonrpc: "2.0", id: req.body.id, result: {
+      content: [{ type: "text", text: JSON.stringify({
+        table: "h2r_employee", query: "Alice", candidates: [{ id: "EMP-1", label: "Alice", score: 1, email: "private@example.test" }],
+        ambiguous: false, resolved: "EMP-1"
+      }) }],
+      structuredContent: {
+        table: "h2r_employee", query: "Alice", candidates: [{ id: "EMP-1", label: "Alice", score: 1, email: "private@example.test" }],
+        ambiguous: false, resolved: "EMP-1"
+      }
+    } });
+  });
+  const server = fake.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  try {
+    const { createApp } = await import("../../mesh-gateway/src/app");
+    const app = createApp({ config: {
+      ...meshConfig, foundationAdapterBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    } });
+    const post = (url: string, body: unknown) => request(app).post(url).set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).set("MCP-Protocol-Version", "2025-06-18").send(body);
+    const list = await post("/mesh/mcp-v2/rpc?domain=h2r", { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    assert.equal(list.status, 502);
+    const call = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: { name: "h2r_find_employee", arguments: { text: "Alice" } } });
+    assert.equal(call.status, 502);
+    assert.equal(JSON.stringify(call.body).includes("private@example.test"), false);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});

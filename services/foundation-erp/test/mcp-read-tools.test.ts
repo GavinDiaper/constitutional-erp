@@ -54,7 +54,10 @@ before(async () => {
   registry = (await import("../src/api/mcp/mcp.routes")).mcpRegistry;
 });
 
-after(() => removeDb());
+after(async () => {
+  (await import("../src/db/connection")).db.close();
+  removeDb();
+});
 
 async function invoke(functionName: string, input: Record<string, unknown> = {}) {
   return request(app).post("/api/v1/mcp/invoke").set(headers).send({ functionName, input });
@@ -105,6 +108,11 @@ test("name lookup: find positions/employees, ambiguity and get with children", a
   assert.equal(many.body.result.ambiguous, true);
   assert.equal(many.body.result.resolved, undefined);
 
+  const limited = await invoke("h2r_find_position", { text: "analyst", limit: 1 });
+  assert.equal(limited.body.result.candidates.length, 1);
+  assert.equal(limited.body.result.ambiguous, true);
+  assert.equal(limited.body.result.resolved, undefined);
+
   const none = await invoke("h2r_find_position", { text: "astronaut" });
   assert.deepEqual(none.body.result.candidates, []);
 
@@ -116,6 +124,18 @@ test("name lookup: find positions/employees, ambiguity and get with children", a
 
   const got = await invoke("h2r_get_position", { id: positionId });
   assert.equal(got.body.result.record.title, "Senior Analyst");
+});
+
+test("name lookup does not resolve an exact match when other candidates exist", async () => {
+  for (const title of ["Archivist", "Archivist II"]) {
+    const result = await invoke("h2r_create_position", { title, department: "Records", authorityDomain: "P2P", authorityTier: 1 });
+    assert.equal(result.status, 200);
+  }
+  const found = await invoke("h2r_find_position", { text: "Archivist", limit: 1 });
+  assert.equal(found.body.result.candidates.length, 1);
+  assert.equal(found.body.result.candidates[0].label, "Archivist");
+  assert.equal(found.body.result.ambiguous, true);
+  assert.equal(found.body.result.resolved, undefined);
 });
 
 test("list: filters, state, paging, field projection and validation errors", async () => {

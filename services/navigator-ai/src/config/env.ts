@@ -36,6 +36,10 @@ export interface AppConfig {
   meshGatewayUrl: string;
   meshGatewayApiKey: string;
   meshAdapterId: string;
+  meshAssertionSecret: string | undefined;
+  foundationMcpProposalSecret: string | undefined;
+  navigatorMcpHandoffSecret: string | undefined;
+  mcpDeliveryEnabled: boolean;
   authorityEngineUrl: string;
   authorityEngineApiKey: string;
   governanceEngineUrl: string;
@@ -84,6 +88,10 @@ export function loadConfig(): AppConfig {
   const llmProvider = parseLlmProvider();
   const usingAzure = llmProvider === "azure";
   const usingOpenAi = llmProvider === "openai";
+  const mcpDeliveryEnabled = process.env.MCP_DELIVERY_ENABLED ?? "false";
+  if (mcpDeliveryEnabled !== "true" && mcpDeliveryEnabled !== "false") {
+    throw new Error("MCP_DELIVERY_ENABLED must be true or false");
+  }
 
   return {
     port: Number(process.env.PORT ?? 4016),
@@ -101,6 +109,10 @@ export function loadConfig(): AppConfig {
     meshGatewayUrl: required("MESH_GATEWAY_URL", "http://localhost:4003"),
     meshGatewayApiKey: required("MESH_GATEWAY_API_KEY", "change-me"),
     meshAdapterId: required("MESH_ADAPTER_ID", "foundation"),
+    meshAssertionSecret: process.env.MESH_ASSERTION_SECRET?.trim() || undefined,
+    foundationMcpProposalSecret: process.env.FOUNDATION_MCP_PROPOSAL_SECRET?.trim() || undefined,
+    navigatorMcpHandoffSecret: process.env.NAVIGATOR_MCP_HANDOFF_SECRET?.trim() || undefined,
+    mcpDeliveryEnabled: mcpDeliveryEnabled === "true",
     authorityEngineUrl: required("AUTHORITY_ENGINE_URL", "http://localhost:4001"),
     authorityEngineApiKey: required("AUTHORITY_ENGINE_API_KEY", "change-me"),
     governanceEngineUrl: required("GOVERNANCE_ENGINE_URL", "http://localhost:4002"),

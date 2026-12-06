@@ -5,7 +5,9 @@ import test from "node:test";
 import { z } from "zod";
 import { mcpCatalog } from "../src/api/mcp/catalog";
 import { mcpRegistry } from "../src/api/mcp/mcp.routes";
-import { buildRegistry, inferKind } from "../src/api/mcp/registry";
+import { dispatchMcpV2, isReviewedMcpV2Tool, listReviewedMcpV2Tools } from "../src/api/mcp/mcpV2.routes";
+import { buildRegistry, inferKind, validateHandlerCoverage } from "../src/api/mcp/registry";
+import { loadConfig } from "../src/config/env";
 
 test("registry exposes every catalog function with a handler each", () => {
   const registered = new Set(mcpRegistry.list().map((tool) => tool.name));
@@ -14,6 +16,13 @@ test("registry exposes every catalog function with a handler each", () => {
   for (const tool of mcpRegistry.list()) {
     assert.equal(typeof tool.handler, "function", `${tool.name} has no handler`);
   }
+});
+
+test("catalog handler coverage rejects missing and unlisted handlers", () => {
+  const definitions = [{ name: "example" }];
+  assert.doesNotThrow(() => validateHandlerCoverage(definitions, { example: () => null }));
+  assert.throws(() => validateHandlerCoverage(definitions, {}), /missing \[example\]/);
+  assert.throws(() => validateHandlerCoverage(definitions, { example: () => null, extra: () => null }), /unlisted \[extra\]/);
 });
 
 test("every write tool exposes validated inputs and an output contract", () => {
@@ -76,6 +85,34 @@ test("describe() omits server-side internals", () => {
     assert.equal("zodSchema" in entry, false);
     assert.equal("stateGuard" in entry, false);
   }
+});
+
+test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async () => {
+  const reviewed = listReviewedMcpV2Tools(mcpRegistry);
+  assert.deepEqual(reviewed.map((tool) => tool.name).sort(), [
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment",
+    "h2r_find_employee", "h2r_find_position"
+  ]);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "h2r", entity: "assignment" })
+    .map((tool) => tool.name), ["h2r_activate_assignment"]);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "p2p" }), []);
+
+  const assignment = mcpRegistry.get("h2r_activate_assignment");
+  assert.ok(assignment);
+  assert.equal(isReviewedMcpV2Tool({ ...assignment, kind: "read" }), false);
+  assert.equal(isReviewedMcpV2Tool({ ...assignment, domain: "p2p" }), false);
+  assert.equal(isReviewedMcpV2Tool({ ...assignment, entity: "Employee" }), false);
+  assert.equal(isReviewedMcpV2Tool({ ...assignment, action: "get" }), false);
+  assert.equal(isReviewedMcpV2Tool({ ...assignment, name: "unreviewed_tool" }), false);
+
+  const registry = buildRegistry([{ ...assignment, domain: "p2p" }]);
+  assert.deepEqual(listReviewedMcpV2Tools(registry), []);
+  await assert.rejects(dispatchMcpV2({
+    config: loadConfig(), registry,
+    invoke: async () => { throw new Error("Unreviewed handler must not run"); }
+  }, "EMP-1", {
+    functionName: assignment.name, input: { assignmentId: "ASSIGNMENT-1" }, dryRun: true
+  }, {}), { code: "mcp_tool_not_ready" });
 });
 
 test("zod schemas become JSON Schema and duplicate names are rejected", () => {

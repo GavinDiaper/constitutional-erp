@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { mcpCatalog } from "./catalog";
-import { buildRegistry, type McpToolContext } from "./registry";
+import { buildRegistry, validateHandlerCoverage, type McpToolContext } from "./registry";
 import { generateReadTools } from "./readTools";
 import { withWriteContract } from "./writeContracts";
 import type { EventActor } from "../../events/eventStore";
@@ -316,21 +316,54 @@ const catalogHandlers: Record<string, McpCatalogHandler> = {
   proj_list_finished_items: (input, actor) => listProjectFinishedItems(input.projectId)
 };
 
-function invokeCatalogHandler(functionName: string, input: Record<string, any>, actor: EventActor | undefined): unknown {
-  const handler = catalogHandlers[functionName];
-  if (!handler) {
-    throw new HttpError(404, "function_not_found", `Unknown MCP function: ${functionName}`);
-  }
-  return handler(input, actor);
-}
+validateHandlerCoverage(mcpCatalog, catalogHandlers);
 
 export const mcpRegistry = buildRegistry([
-  ...mcpCatalog.map((definition) => ({
-    ...withWriteContract(definition),
-    handler: (input: Record<string, any>, ctx: McpToolContext) => invokeCatalogHandler(definition.name, input, ctx.actor)
-  })),
+  ...mcpCatalog.map((definition) => {
+    const handler = catalogHandlers[definition.name];
+    return {
+      ...withWriteContract(definition),
+      handler: (input: Record<string, any>, ctx: McpToolContext) => handler(input, ctx.actor)
+    };
+  }),
   ...generateReadTools(mcpCatalog.map((fn) => fn.name))
 ]);
+
+export async function invokeMcpTool(
+  functionName: string,
+  input: Record<string, any>,
+  actor: EventActor
+): Promise<unknown> {
+  const tool = mcpRegistry.get(functionName);
+  if (!tool) {
+    throw new HttpError(404, "function_not_found", `Unknown MCP function: ${functionName}`);
+  }
+
+  let validated = input;
+  if (tool.zodSchema) {
+    const parsed = tool.zodSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new HttpError(400, "invalid_input", parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
+    }
+    validated = parsed.data as Record<string, any>;
+  }
+
+  if (tool.stateGuard) {
+    const { table, primaryKey, stateColumn, idField, from } = tool.stateGuard;
+    const id = validated[idField];
+    const record = db.prepare(
+      `SELECT "${stateColumn}" AS state FROM "${table}" WHERE "${primaryKey}" = ?`
+    ).get(id) as { state?: string } | undefined;
+    if (!record) {
+      throw new HttpError(404, "entity_not_found", `${table} record ${String(id)} was not found`);
+    }
+    if (!record.state || !from.includes(record.state)) {
+      throw new HttpError(409, "invalid_entity_state", `${table} record ${String(id)} is in state ${record.state ?? "unknown"}; allowed state(s): ${from.join(", ")}`);
+    }
+  }
+
+  return tool.handler(validated, { actor });
+}
 
 export const mcpRouter = Router();
 
@@ -348,35 +381,7 @@ mcpRouter.get("/functions", (req, res) => {
 mcpRouter.post("/invoke", validateBody(invokeSchema), async (req, res, next) => {
   try {
     const { functionName, input } = req.body as { functionName: string; input: Record<string, any> };
-    const tool = mcpRegistry.get(functionName);
-    if (!tool) {
-      throw new HttpError(404, "function_not_found", `Unknown MCP function: ${functionName}`);
-    }
-
-    let validated = input;
-    if (tool.zodSchema) {
-      const parsed = tool.zodSchema.safeParse(input);
-      if (!parsed.success) {
-        throw new HttpError(400, "invalid_input", parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
-      }
-      validated = parsed.data as Record<string, any>;
-    }
-
-    if (tool.stateGuard) {
-      const { table, primaryKey, stateColumn, idField, from } = tool.stateGuard;
-      const id = validated[idField];
-      const record = db.prepare(
-        `SELECT "${stateColumn}" AS state FROM "${table}" WHERE "${primaryKey}" = ?`
-      ).get(id) as { state?: string } | undefined;
-      if (!record) {
-        throw new HttpError(404, "entity_not_found", `${table} record ${String(id)} was not found`);
-      }
-      if (!record.state || !from.includes(record.state)) {
-        throw new HttpError(409, "invalid_entity_state", `${table} record ${String(id)} is in state ${record.state ?? "unknown"}; allowed state(s): ${from.join(", ")}`);
-      }
-    }
-
-    const result = await tool.handler(validated, { actor: req.actor });
+    const result = await invokeMcpTool(functionName, input, req.actor);
     res.json({ functionName, result });
   } catch (error) {
     next(error);

@@ -9,7 +9,11 @@ import { p2pRouter } from "./api/hypermedia/p2p.routes";
 import { r2rRouter } from "./api/hypermedia/r2r.routes";
 import { h2rRouter } from "./api/hypermedia/h2r.routes";
 import { invRouter } from "./api/hypermedia/inv.routes";
-import { mcpRouter } from "./api/mcp/mcp.routes";
+import { invokeMcpTool, mcpRegistry, mcpRouter } from "./api/mcp/mcp.routes";
+import { createApprovedExecutionsRouter } from "./api/mcp/approvedExecutions.routes";
+import { createMcpV2Router } from "./api/mcp/mcpV2.routes";
+import { createMcpRpcRouter } from "./api/mcp/mcpRpc.routes";
+import { executeApprovedAssignment } from "./api/mcp/assignmentExecution";
 import { eventRouter } from "./api/events.routes";
 import { queryRouter } from "./api/query.routes";
 import { navlogRouter } from "./api/navlog/navlog.routes";
@@ -40,6 +44,24 @@ export function createApp() {
   const app = express();
 
   app.use(helmet());
+  app.use("/api/v1/mcp/rpc", (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    res.set("Cache-Control", "no-store");
+    if (req.header("origin") !== undefined) {
+      res.status(403).json({ error: "Origin is not allowed" });
+      return;
+    }
+    next();
+  }, express.json({ limit: "5mb", strict: false }), (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof SyntaxError && "body" in err) {
+      res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+    if (err instanceof Error && "type" in err && err.type === "entity.too.large") {
+      res.status(413).json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large" } });
+      return;
+    }
+    next(err);
+  });
   app.use(express.json({ limit: "5mb" }));
 
   app.get("/health", (_req, res) => {
@@ -69,6 +91,11 @@ export function createApp() {
   app.use("/api/v1/cost-elements", costElementsRouter);
   app.use("/api/v1/internal-trades", internalTradesRouter);
   app.use("/api/v1/timesheets", timesheetsRouter);
+  app.use("/api/v1/mcp/approved-executions", createApprovedExecutionsRouter(
+    config, (handoff) => executeApprovedAssignment(config, mcpRegistry, handoff)
+  ));
+  app.use("/api/v1/mcp/v2", createMcpV2Router({ config, registry: mcpRegistry, invoke: invokeMcpTool }));
+  app.use("/api/v1/mcp/rpc", createMcpRpcRouter({ config, registry: mcpRegistry, invoke: invokeMcpTool }));
   app.use("/api/v1/mcp", mcpRouter);
   app.use("/api/v1/hub", navlogRouter);
   app.use("/api/v1", eventRouter);

@@ -22,6 +22,9 @@ export interface AppConfig {
   requireJwt: boolean;
   enforcementMode: "enforce" | "shadow";
   meshAssertionSecret: string | undefined;
+  mcpMeshAssertionSecret: string | undefined;
+  navigatorUrl: string;
+  navigatorApiKey: string;
 }
 
 function required(name: string, fallback?: string): string {
@@ -61,6 +64,9 @@ export function loadConfig(): AppConfig {
     jwtSigningSecret: required("JWT_SIGNING_SECRET", "change-me-signing-secret"),
     requireJwt: (process.env.MESH_REQUIRE_JWT ?? "false").toLowerCase() === "true",
     enforcementMode: process.env.ENFORCEMENT_MODE === "shadow" ? "shadow" : "enforce",
-    meshAssertionSecret: process.env.MESH_ASSERTION_SECRET?.trim() || undefined
+    meshAssertionSecret: process.env.MESH_ASSERTION_SECRET?.trim() || undefined,
+    mcpMeshAssertionSecret: process.env.MCP_MESH_ASSERTION_SECRET?.trim() || undefined,
+    navigatorUrl: required("NAVIGATOR_URL", "http://localhost:4016").replace(/\/+$/, ""),
+    navigatorApiKey: required("NAVIGATOR_API_KEY", "change-me")
   };
 }

@@ -1,0 +1,395 @@
+import { createHash, createHmac } from "node:crypto";
+import { Router } from "express";
+import { z } from "zod";
+import type { AppConfig } from "../config/env";
+import { HttpError } from "../utils/errors";
+import { approvalListSchema } from "./mcpApprovals.routes";
+
+const requestSchema = z.object({
+  functionName: z.string().min(1),
+  input: z.record(z.unknown()).default({}),
+  dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict();
+const proposalResultSchema = z.object({
+  status: z.literal("PROPOSED"),
+  approvalRequestId: z.string().uuid(),
+  preview: z.object({
+    tool: z.literal("h2r_activate_assignment"),
+    input: z.object({ assignmentId: z.string().min(1) }).strict(),
+    entityType: z.literal("Assignment"),
+    entityId: z.string().min(1),
+    state: z.literal("Planned")
+  }).strict(),
+  requiredTier: z.number().int().min(1).max(5)
+}).strict();
+const employeeLookupInputSchema = z.object({
+  text: z.string().min(1), limit: z.number().int().min(1).max(25).optional()
+}).strict();
+const myWorkInputSchema = z.object({
+  limit: z.number().int().min(1).max(100).optional(),
+  cursor: z.string().regex(/^[A-Za-z0-9_-]+$/).max(512).optional()
+}).strict();
+const nextStepsInputSchema = z.object({
+  entityType: z.literal("Assignment"), entityId: z.string().min(1)
+}).strict();
+const nextStepsResultSchema = z.object({
+  entity: z.object({
+    type: z.literal("Assignment"), id: z.string().min(1),
+    state: z.enum(["Planned", "Active", "Completed", "Cancelled"])
+  }).strict(),
+  actor: z.object({ id: z.string().min(1), tier: z.number().int().min(0).max(5), domain: z.literal("H2R") }).strict(),
+  steps: z.array(z.object({
+    tool: z.literal("h2r_activate_assignment"), kind: z.literal("write"), risk: z.literal("Medium"),
+    inputHints: z.object({ assignmentId: z.string().min(1) }).strict(),
+    availability: z.enum(["BLOCKED_STATE", "BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "BLOCKED_APPROVAL", "NEEDS_APPROVAL"]),
+    actorTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5).nullable(),
+    governanceMode: z.enum(["EXECUTE", "REQUEST_APPROVAL", "REJECT"]).nullable(),
+    reasons: z.array(z.string()), eligibleApprovers: z.array(z.string().min(1)).max(100),
+    eligibleApproversTruncated: z.boolean()
+  }).strict()).length(1)
+}).strict().refine((value) => {
+  const step = value.steps[0];
+  if (step.actorTier !== value.actor.tier || step.inputHints.assignmentId !== value.entity.id ||
+      (step.eligibleApproversTruncated && step.eligibleApprovers.length !== 100)) return false;
+  if (step.availability === "BLOCKED_STATE") {
+    return step.actorTier >= 1 && step.requiredTier === null && step.governanceMode === null &&
+      step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated;
+  }
+  if (value.entity.state !== "Planned" || step.requiredTier === null) return false;
+  if (step.availability !== "BLOCKED_AUTHORITY" && step.actorTier < 1) return false;
+  if (step.availability === "BLOCKED_AUTHORITY" || step.availability === "BLOCKED_GOVERNANCE") {
+    return step.governanceMode === (step.availability === "BLOCKED_AUTHORITY" ? null : "REJECT") &&
+      step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated;
+  }
+  return step.requiredTier >= 1 && (step.governanceMode === "EXECUTE" || step.governanceMode === "REQUEST_APPROVAL") &&
+    (step.availability === "NEEDS_APPROVAL" ? step.eligibleApprovers.length > 0
+      : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
+});
+const employeeLookupResultSchema = z.object({
+  table: z.literal("h2r_employee"),
+  query: z.string(),
+  candidates: z.array(z.object({
+    id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
+  }).strict()).max(25),
+  ambiguous: z.boolean(),
+  resolved: z.string().min(1).optional()
+}).strict().refine((value) => value.ambiguous
+  ? value.resolved === undefined
+  : value.candidates.length <= 1 && value.resolved === value.candidates[0]?.id);
+
+type Invocation = z.infer<typeof requestSchema>;
+
+function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "h2r_activate_assignment" && invocation.dryRun !== true) {
+    const proposal = proposalResultSchema.safeParse(value);
+    if (!proposal.success || proposal.data.preview.input.assignmentId !== invocation.input.assignmentId ||
+        proposal.data.preview.entityId !== proposal.data.preview.input.assignmentId) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid MCP proposal");
+    }
+    return proposal.data;
+  }
+  if (invocation.functionName === "h2r_find_employee") {
+    const search = employeeLookupInputSchema.safeParse(invocation.input);
+    const lookup = employeeLookupResultSchema.safeParse(value);
+    if (!search.success || !lookup.success || lookup.data.query !== search.data.text ||
+        lookup.data.candidates.length > (search.data.limit ?? 10)) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid employee lookup");
+    }
+    return lookup.data;
+  }
+  if (invocation.functionName === "erp_get_next_steps") {
+    const parameters = nextStepsInputSchema.safeParse(invocation.input);
+    const steps = nextStepsResultSchema.safeParse(value);
+    if (!parameters.success || !steps.success || steps.data.entity.id !== parameters.data.entityId ||
+        steps.data.actor.id !== actorId) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned invalid next steps");
+    }
+    return steps.data;
+  }
+  if (invocation.functionName === "erp_get_my_work") {
+    const parameters = myWorkInputSchema.safeParse(invocation.input);
+    const work = approvalListSchema.safeParse(value);
+    if (!parameters.success || !work.success || work.data.approvals.length > (parameters.data.limit ?? 50)) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid approval list");
+    }
+    return work.data;
+  }
+  return value;
+}
+
+function navigatorHeaders(config: AppConfig, actorId: string, invocation: Invocation): Record<string, string> {
+  if (invocation.functionName !== "erp_get_my_work") return {};
+  const parameters = myWorkInputSchema.safeParse(invocation.input);
+  if (!parameters.success || invocation.dryRun === true) throw new HttpError(400, "invalid_input", "Invalid my-work input");
+  if (!config.meshAssertionSecret || config.meshAssertionSecret.length < 32) {
+    throw new HttpError(503, "assertion_not_configured", "A Mesh assertion secret of at least 32 characters is required");
+  }
+  const time = String(Date.now());
+  return {
+    "x-mcp-navigator-assertion-time": time,
+    "x-mcp-navigator-assertion-signature": createHmac("sha256", config.meshAssertionSecret)
+      .update(JSON.stringify(["navigator-mcp-approval-read-v1", time, actorId, "list",
+        parameters.data.limit ?? 50, parameters.data.cursor ?? null])).digest("hex")
+  };
+}
+
+function verifiedActor(config: AppConfig, actor: unknown): { actorId: string; secret: string } {
+  if (typeof actor !== "string" || !actor.trim()) {
+    throw new HttpError(401, "authentication_required", "A valid user bearer token is required");
+  }
+  if (config.jwtSigningSecret === "change-me-signing-secret") {
+    throw new HttpError(503, "identity_not_configured", "A non-default JWT signing secret is required");
+  }
+  const secret = config.mcpMeshAssertionSecret;
+  if (!secret || secret.length < 32 || secret === config.meshAssertionSecret || secret === config.jwtSigningSecret) {
+    throw new HttpError(503, "mcp_assertion_not_configured", "A distinct MCP Mesh assertion secret of at least 32 characters is required");
+  }
+  return { actorId: actor, secret };
+}
+
+const rpcMessageSchema = z.object({
+  jsonrpc: z.literal("2.0"), id: z.union([z.string(), z.number().int()]).optional(),
+  method: z.string(), params: z.record(z.unknown()).optional()
+}).strict();
+const rpcCallSchema = z.object({ name: z.string().min(1), arguments: z.record(z.unknown()).default({}) }).passthrough();
+const rpcFilterSchema = z.object({
+  domain: z.string().min(1).max(30).optional(), entity: z.string().min(1).max(100).optional()
+}).strict();
+const rpcResponseSchema = z.object({
+  jsonrpc: z.literal("2.0"), id: z.union([z.string(), z.number().int(), z.null()]),
+  result: z.unknown().optional(),
+  error: z.object({ code: z.number().int(), message: z.string() }).strict().optional()
+}).strict().refine((value) => ("result" in value) !== ("error" in value));
+const rpcToolResultSchema = z.object({
+  content: z.array(z.object({ type: z.literal("text"), text: z.string() }).strict()).length(1),
+  structuredContent: z.record(z.unknown()).optional(),
+  isError: z.boolean().optional()
+}).strict();
+
+function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | undefined {
+  if (message.method !== "tools/call") return undefined;
+  const call = rpcCallSchema.safeParse(message.params);
+  if (!call.success) return undefined;
+  if (call.data.name === "h2r_activate_assignment") {
+    const { dryRun, idempotencyKey, ...input } = call.data.arguments;
+    const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
+    return invocation.success ? invocation.data : undefined;
+  }
+  return { functionName: call.data.name, input: call.data.arguments };
+}
+
+const rpcToolDomains = {
+  h2r_activate_assignment: ["h2r", "Assignment"],
+  h2r_find_position: ["h2r", "Position"],
+  h2r_find_employee: ["h2r", "Employee"],
+  erp_get_my_work: ["sys", "Approval"],
+  erp_get_next_steps: ["sys", "NextSteps"]
+} as const;
+
+function validateRpcResponse(
+  body: unknown, request: z.infer<typeof rpcMessageSchema>, actorId: string,
+  filter: z.infer<typeof rpcFilterSchema>
+): unknown {
+  const parsed = rpcResponseSchema.safeParse(body);
+  if (!parsed.success || parsed.data.id !== request.id) {
+    throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid MCP protocol response");
+  }
+  if (parsed.data.error) return parsed.data;
+  if (request.method === "initialize") {
+    const initialization = z.object({
+      protocolVersion: z.literal("2025-06-18"),
+      capabilities: z.object({ tools: z.object({}).passthrough() }).passthrough(),
+      serverInfo: z.object({ name: z.string().min(1), version: z.string().min(1) }).passthrough()
+    }).passthrough().safeParse(parsed.data.result);
+    if (!initialization.success) throw new HttpError(502, "invalid_foundation_response", "Invalid MCP initialization response");
+  } else if (request.method === "tools/list") {
+    const catalog = z.object({
+      tools: z.array(z.object({
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "erp_get_my_work", "erp_get_next_steps"]),
+        description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
+      }).strict()).max(5)
+    }).strict().safeParse(parsed.data.result);
+    if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
+        catalog.data.tools.some((tool) => {
+          const [domain, entity] = rpcToolDomains[tool.name];
+          return (filter.domain !== undefined && filter.domain !== domain) ||
+            (filter.entity !== undefined && filter.entity.toLowerCase() !== entity.toLowerCase());
+        })) {
+      throw new HttpError(502, "invalid_foundation_response", "Invalid MCP tool list");
+    }
+  } else if (request.method === "tools/call") {
+    const invocation = rpcInvocation(request);
+    const result = rpcToolResultSchema.safeParse(parsed.data.result);
+    if (!invocation || !result.success || (!result.data.isError && !result.data.structuredContent)) {
+      throw new HttpError(502, "invalid_foundation_response", "Invalid MCP tool result");
+    }
+    if (!result.data.isError) {
+      const validated = validateResult(invocation, actorId, result.data.structuredContent);
+      if (JSON.stringify(result.data.structuredContent) !== result.data.content[0].text) {
+        throw new HttpError(502, "invalid_foundation_response", "MCP tool result content does not match");
+      }
+      return { jsonrpc: "2.0", id: request.id, result: {
+        content: [{ type: "text", text: JSON.stringify(validated) }], structuredContent: validated
+      } };
+    }
+    let detail: unknown;
+    try {
+      detail = JSON.parse(result.data.content[0].text);
+    } catch {
+      throw new HttpError(502, "invalid_foundation_response", "Invalid MCP tool error");
+    }
+    const toolError = z.object({
+      code: z.string().min(1), message: z.string(), status: z.number().int().min(400).max(599)
+    }).strict().safeParse(detail);
+    if (!toolError.success || result.data.structuredContent !== undefined) {
+      throw new HttpError(502, "invalid_foundation_response", "Invalid MCP tool error");
+    }
+  } else if (request.method !== "ping") {
+    throw new HttpError(502, "invalid_foundation_response", "Unexpected MCP response");
+  }
+  return parsed.data;
+}
+
+export function createMcpV2Router(config: AppConfig) {
+  const router = Router();
+  router.use("/rpc", (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (req.header("origin") !== undefined) {
+      res.status(403).json({ error: "Origin is not allowed" });
+      return;
+    }
+    try {
+      verifiedActor(config, res.locals.verifiedActorId);
+      next();
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.get("/rpc", (_req, res) => {
+    res.set("Allow", "POST").sendStatus(405);
+  });
+  router.post("/rpc", async (req, res, next) => {
+    try {
+      const { actorId, secret } = verifiedActor(config, res.locals.verifiedActorId);
+      if (!req.is("application/json")) throw new HttpError(415, "invalid_content_type", "Content-Type must be application/json");
+      const filter = rpcFilterSchema.safeParse(req.query);
+      if (!filter.success) throw new HttpError(400, "invalid_request", "Invalid MCP query filter");
+      const protocolVersion = req.header("mcp-protocol-version") ?? null;
+      const message = rpcMessageSchema.safeParse(req.body);
+      const invocation = message.success ? rpcInvocation(message.data) : undefined;
+      const delegatedHeaders = invocation && invocation.functionName === "erp_get_my_work" &&
+        myWorkInputSchema.safeParse(invocation.input).success ? navigatorHeaders(config, actorId, invocation) : {};
+      const payload = {
+        message: req.body, domain: filter.data.domain ?? null, entity: filter.data.entity ?? null, protocolVersion
+      };
+      const timestamp = String(Date.now());
+      const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+      const signature = createHmac("sha256", secret)
+        .update(JSON.stringify(["foundation-mcp-rpc-v1", timestamp, actorId, hash])).digest("hex");
+      const query = new URLSearchParams();
+      if (filter.data.domain) query.set("domain", filter.data.domain);
+      if (filter.data.entity) query.set("entity", filter.data.entity);
+      let upstream: Response;
+      try {
+        upstream = await fetch(
+          `${config.foundationAdapterBaseUrl.replace(/\/+$/, "")}${config.foundationAdapterBackendBasePath.replace(/\/+$/, "")}/mcp/rpc${query.size ? `?${query}` : ""}`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json", "x-api-key": config.foundationAdapterApiKey,
+              [config.foundationAdapterIngressIdHeader]: config.foundationAdapterIngressId,
+              "x-mcp-actor-id": actorId, "x-mcp-assertion-time": timestamp, "x-mcp-assertion-signature": signature,
+              ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }), ...delegatedHeaders
+            },
+            body: JSON.stringify(req.body), redirect: "error", signal: AbortSignal.timeout(10_000)
+          }
+        );
+      } catch (cause) {
+        throw new HttpError(502, "foundation_unavailable", `Foundation MCP unavailable: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      if (upstream.status === 202) {
+        if (!message.success || message.data.id !== undefined || !message.data.method.startsWith("notifications/")) {
+          throw new HttpError(502, "invalid_foundation_response", "Unexpected MCP notification acknowledgement");
+        }
+        res.status(202).end();
+        return;
+      }
+      let body: unknown;
+      try {
+        body = await upstream.json();
+      } catch {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned invalid MCP JSON");
+      }
+      if (upstream.ok) {
+        if (upstream.status !== 200 || !message.success || message.data.id === undefined) {
+          throw new HttpError(502, "invalid_foundation_response", "Unexpected MCP protocol response");
+        }
+        body = validateRpcResponse(body, message.data, actorId, filter.data);
+      }
+      if (upstream.status === 429 && upstream.headers.has("retry-after")) {
+        res.set("Retry-After", upstream.headers.get("retry-after") ?? "");
+      }
+      res.status(upstream.status).json(body);
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/invoke", async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const { actorId, secret } = verifiedActor(config, res.locals.verifiedActorId);
+      const parsed = requestSchema.safeParse(req.body);
+      if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid MCP invocation");
+      const delegatedHeaders = navigatorHeaders(config, actorId, parsed.data);
+      const serialized = JSON.stringify(parsed.data);
+      const timestamp = String(Date.now());
+      const bodyHash = createHash("sha256").update(serialized).digest("hex");
+      const signature = createHmac("sha256", secret)
+        .update(JSON.stringify(["foundation-mcp-invoke-v1", timestamp, actorId, bodyHash]))
+        .digest("hex");
+      let upstream: Response;
+      try {
+        upstream = await fetch(
+          `${config.foundationAdapterBaseUrl.replace(/\/+$/, "")}${config.foundationAdapterBackendBasePath.replace(/\/+$/, "")}/mcp/v2/invoke`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-api-key": config.foundationAdapterApiKey,
+              [config.foundationAdapterIngressIdHeader]: config.foundationAdapterIngressId,
+              "x-mcp-actor-id": actorId,
+              "x-mcp-assertion-time": timestamp,
+              "x-mcp-assertion-signature": signature,
+              ...delegatedHeaders
+            },
+            body: serialized,
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000)
+          }
+        );
+      } catch (error) {
+        throw new HttpError(502, "foundation_unavailable", `Foundation MCP unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      let body: unknown;
+      try {
+        body = await upstream.json();
+      } catch {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid MCP response");
+      }
+      if (upstream.ok) {
+        const result = z.object({ functionName: z.string(), result: z.unknown() }).safeParse(body);
+        if (upstream.status !== 200 || !result.success || result.data.functionName !== parsed.data.functionName ||
+            !Object.prototype.hasOwnProperty.call(result.data, "result")) {
+          throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid MCP response");
+        }
+        res.status(200).json({ functionName: result.data.functionName, result: validateResult(parsed.data, actorId, result.data.result) });
+        return;
+      }
+      res.status(upstream.status).json(body);
+    } catch (error) {
+      next(error);
+    }
+  });
+  return router;
+}

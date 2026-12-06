@@ -329,6 +329,31 @@ test("GET /graph/:domain/:aggregateType/:id returns canonical resource when even
   restoreFetch();
 });
 
+test("assignment graph exposes the actor-independent activation transition only while planned", async () => {
+  const created = makeLedgerEvent({
+    eventType: "H2R.assignment.created", aggregateId: "ASGN-1", aggregateType: "assignment", domain: "H2R"
+  });
+  let restoreFetch = installExternalFetchMock({ ledgerEvents: [created] });
+  try {
+    const app = createApp();
+    const planned = await request(app).get("/graph/h2r/assignment/ASGN-1").set("x-api-key", "test-key").expect(200);
+    assert.equal(planned.body.type, "assignment");
+    assert.equal(planned.body.state, "Planned");
+    assert.deepEqual(planned.body.links.activate, {
+      href: "/graph/h2r/assignment/ASGN-1/activate", method: "POST", rel: "transition"
+    });
+    restoreFetch();
+    restoreFetch = installExternalFetchMock({ ledgerEvents: [created, makeLedgerEvent({
+      eventType: "H2R.assignment.activated", aggregateId: "ASGN-1", aggregateType: "assignment", domain: "H2R"
+    })] });
+    const active = await request(app).get("/graph/h2r/assignment/ASGN-1").set("x-api-key", "test-key").expect(200);
+    assert.equal(active.body.state, "Active");
+    assert.equal(active.body.links.activate, undefined);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test("POST /graph/:domain/:aggregateType/:id/:action returns 400 when x-actor-id missing", async () => {
   const restoreFetch = installExternalFetchMock({
     ledgerEvents: [

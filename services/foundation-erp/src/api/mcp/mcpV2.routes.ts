@@ -1,0 +1,193 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { Router, type Request } from "express";
+import { z } from "zod";
+import type { AppConfig } from "../../config/env";
+import type { EventActor } from "../../events/eventStore";
+import { HttpError } from "../../utils/errors";
+import type { McpRegistry, McpTool } from "./registry";
+import { previewAssignmentActivation } from "./assignmentPreview";
+import { proposeAssignmentActivation } from "./assignmentProposal";
+import { getMyWork, myWorkInputSchema } from "./myWork";
+import { getAssignmentNextSteps, nextStepsInputSchema } from "./nextSteps";
+
+const requestSchema = z.object({
+  functionName: z.string().min(1),
+  input: z.record(z.unknown()),
+  dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict();
+
+const authoritySchema = z.object({
+  allowed: z.boolean(),
+  effectiveTier: z.number().int().min(0).max(5),
+  requiredTier: z.number().int().min(0).max(5)
+});
+
+const employeeLookupInputSchema = z.object({
+  text: z.string().min(1),
+  limit: z.number().int().min(1).max(25).optional()
+}).strict();
+const employeeLookupResultSchema = z.object({
+  table: z.literal("h2r_employee"),
+  query: z.string(),
+  candidates: z.array(z.object({
+    id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
+  })).max(25),
+  ambiguous: z.boolean(),
+  resolved: z.string().min(1).optional()
+}).refine((value) => value.ambiguous
+  ? value.resolved === undefined
+  : value.candidates.length <= 1 && value.resolved === value.candidates[0]?.id);
+
+async function requireH2rReadAccess(config: AppConfig, actorId: string, resourceType: string): Promise<number> {
+  if (!config.authorityEngineUrl) {
+    throw new HttpError(503, "authority_not_configured", "Authority engine URL is required for MCP reads");
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${config.authorityEngineUrl}/authority/check`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": config.authorityEngineApiKey },
+      body: JSON.stringify({ actorId, action: "read", domain: "H2R", context: { requesterId: actorId, resourceType } }),
+      signal: AbortSignal.timeout(10_000)
+    });
+  } catch (error) {
+    throw new HttpError(503, "authority_unavailable", `Authority engine unavailable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!response.ok) throw new HttpError(503, "authority_unavailable", `Authority engine returned HTTP ${response.status}`);
+  let decision: unknown;
+  try {
+    decision = await response.json();
+  } catch {
+    throw new HttpError(502, "invalid_authority_response", "Authority returned an invalid read decision");
+  }
+  const authority = authoritySchema.safeParse(decision);
+  if (!authority.success) throw new HttpError(502, "invalid_authority_response", "Authority returned an invalid read decision");
+  if (!authority.data.allowed || authority.data.effectiveTier < 1 || authority.data.effectiveTier < authority.data.requiredTier) {
+    throw new HttpError(403, "read_forbidden", "Actor does not have active authority in H2R");
+  }
+  return authority.data.effectiveTier;
+}
+
+export type McpV2Dependencies = {
+  config: AppConfig;
+  registry: McpRegistry;
+  invoke: (functionName: string, input: Record<string, unknown>, actor: EventActor) => Promise<unknown>;
+};
+
+export function authenticateMcpActor(config: AppConfig, req: Request, purpose: string, payload: unknown): string {
+  const secret = config.mcpMeshAssertionSecret;
+  if (!secret || secret.length < 32 || secret === config.meshAssertionSecret ||
+      secret === config.foundationMcpProposalSecret || secret === config.navigatorMcpHandoffSecret) {
+    throw new HttpError(503, "mcp_assertion_not_configured", "A distinct MCP Mesh assertion secret of at least 32 characters is required");
+  }
+  const actorId = req.header("x-mcp-actor-id");
+  const timestamp = req.header("x-mcp-assertion-time");
+  const signature = req.header("x-mcp-assertion-signature");
+  if (!actorId?.trim() || !timestamp || !/^\d{13}$/.test(timestamp) || !signature ||
+      !/^[a-f0-9]{64}$/.test(signature) || Math.abs(Date.now() - Number(timestamp)) > 5 * 60 * 1000) {
+    throw new HttpError(401, "invalid_mcp_assertion", "A valid Mesh MCP assertion is required");
+  }
+  const bodyHash = createHash("sha256").update(JSON.stringify(payload ?? null)).digest("hex");
+  const expected = createHmac("sha256", secret).update(JSON.stringify([purpose, timestamp, actorId, bodyHash])).digest();
+  if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) {
+    throw new HttpError(401, "invalid_mcp_assertion", "A valid Mesh MCP assertion is required");
+  }
+  return actorId;
+}
+
+const reviewedTools = {
+  h2r_activate_assignment: ["h2r", "Assignment", "activate", "write"],
+  h2r_find_position: ["h2r", "Position", "find", "read"],
+  h2r_find_employee: ["h2r", "Employee", "find", "read"],
+  erp_get_my_work: ["sys", "Approval", "get", "read"],
+  erp_get_next_steps: ["sys", "NextSteps", "get", "read"]
+} as const;
+
+export function isReviewedMcpV2Tool(tool: McpTool): boolean {
+  if (!Object.prototype.hasOwnProperty.call(reviewedTools, tool.name)) return false;
+  const expected = reviewedTools[tool.name as keyof typeof reviewedTools];
+  return tool.domain === expected[0] && tool.entity === expected[1] &&
+    tool.action === expected[2] && tool.kind === expected[3];
+}
+
+export function listReviewedMcpV2Tools(registry: McpRegistry, filter: { domain?: string; entity?: string } = {}): McpTool[] {
+  return registry.list(filter).filter(isReviewedMcpV2Tool);
+}
+
+export async function dispatchMcpV2(
+  input: McpV2Dependencies, actorId: string, body: z.infer<typeof requestSchema>,
+  navigatorAssertion: { timestamp?: string; signature?: string }
+): Promise<{ functionName: string; result: unknown }> {
+  const { config } = input;
+  const { functionName, input: toolInput, dryRun, idempotencyKey } = body;
+  const tool = input.registry.get(functionName);
+  if (!tool) throw new HttpError(404, "function_not_found", `Unknown MCP function: ${functionName}`);
+  if (!isReviewedMcpV2Tool(tool)) {
+    throw new HttpError(503, "mcp_tool_not_ready", "This MCP v2 tool is not enabled yet");
+  }
+
+  if (functionName === "h2r_activate_assignment" && dryRun === true) {
+    await requireH2rReadAccess(config, actorId, "assignment");
+    const { context: _context, ...result } = await previewAssignmentActivation(config, tool, toolInput, actorId);
+    return { functionName, result };
+  }
+  if (functionName === "h2r_activate_assignment" && dryRun !== true) {
+    if (!idempotencyKey) throw new HttpError(400, "invalid_request", "An idempotency key is required");
+    await requireH2rReadAccess(config, actorId, "assignment");
+    const result = await proposeAssignmentActivation(config, tool, toolInput, actorId, idempotencyKey);
+    return { functionName, result };
+  }
+  if (dryRun === true && tool.kind === "read") {
+    throw new HttpError(400, "invalid_request", "Dry runs are only supported for writes");
+  }
+  if (functionName === "erp_get_next_steps") {
+    const parameters = nextStepsInputSchema.safeParse(toolInput);
+    if (!parameters.success) throw new HttpError(400, "invalid_input", "Only H2R assignment next steps are supported");
+    const readTier = await requireH2rReadAccess(config, actorId, "assignment");
+    const result = await getAssignmentNextSteps(config, input.registry, parameters.data.entityId, actorId, readTier);
+    return { functionName, result };
+  }
+  if (functionName === "erp_get_my_work") {
+    const parameters = myWorkInputSchema.safeParse(toolInput);
+    if (!parameters.success) throw new HttpError(400, "invalid_input", "Invalid my-work input");
+    const result = await getMyWork(config, actorId, parameters.data, navigatorAssertion.timestamp, navigatorAssertion.signature);
+    return { functionName, result };
+  }
+  if (functionName === "h2r_find_employee") {
+    const search = employeeLookupInputSchema.safeParse(toolInput);
+    if (!search.success) throw new HttpError(400, "invalid_input", "Invalid employee lookup input");
+    await requireH2rReadAccess(config, actorId, "employee");
+    const result = employeeLookupResultSchema.safeParse(await input.invoke(functionName, search.data, { type: "user", id: actorId }));
+    if (!result.success || result.data.query !== search.data.text ||
+        result.data.candidates.length > (search.data.limit ?? 10)) {
+      throw new HttpError(500, "invalid_mcp_result", "Employee lookup returned an invalid result");
+    }
+    return { functionName, result: result.data };
+  }
+  if (functionName !== "h2r_find_position") {
+    throw new HttpError(503, "mcp_tool_not_ready", "This MCP v2 tool is not enabled yet");
+  }
+  await requireH2rReadAccess(config, actorId, "position");
+  const result = await input.invoke(functionName, toolInput, { type: "user", id: actorId });
+  return { functionName, result };
+}
+
+export function createMcpV2Router(input: McpV2Dependencies) {
+  const router = Router();
+  router.post("/invoke", async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const actorId = authenticateMcpActor(input.config, req, "foundation-mcp-invoke-v1", req.body);
+      const parsed = requestSchema.safeParse(req.body);
+      if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid MCP invocation");
+      const result = await dispatchMcpV2(input, actorId, parsed.data, {
+        timestamp: req.header("x-mcp-navigator-assertion-time"), signature: req.header("x-mcp-navigator-assertion-signature")
+      });
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+  return router;
+}

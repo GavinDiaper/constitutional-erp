@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import type { AppConfig } from "../config/env";
 
@@ -29,21 +29,27 @@ function parseBearerToken(authorizationHeader: string | undefined): string | nul
 }
 
 function verifyToken(token: string, config: AppConfig): JwtClaims | null {
-  const [encodedHeader, encodedPayload, signature] = token.split(".");
-  if (!encodedHeader || !encodedPayload || !signature) {
+  const parts = token.split(".");
+  if (parts.length !== 3) {
     return null;
   }
+  const [encodedHeader, encodedPayload, signature] = parts;
+  if (!encodedHeader || !encodedPayload || !signature || !/^[A-Za-z0-9_-]+$/.test(signature)) return null;
 
   const unsigned = `${encodedHeader}.${encodedPayload}`;
-  const expectedSignature = encodeBase64Url(createHmac("sha256", config.jwtSigningSecret).update(unsigned).digest());
-  if (expectedSignature !== signature) {
+  const expected = createHmac("sha256", config.jwtSigningSecret).update(unsigned).digest();
+  const provided = Buffer.from(signature, "base64url");
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected) || encodeBase64Url(provided) !== signature) {
     return null;
   }
 
   try {
+    const header = JSON.parse(decodeBase64Url(encodedHeader)) as { alg?: unknown };
+    if (header.alg !== "HS256") return null;
     const claims = JSON.parse(decodeBase64Url(encodedPayload)) as JwtClaims;
     const now = Math.floor(Date.now() / 1000);
-    if (claims.iss !== config.jwtIssuer || claims.aud !== config.jwtAudience || !claims.exp || claims.exp <= now) {
+    if (claims.iss !== config.jwtIssuer || claims.aud !== config.jwtAudience ||
+        typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) {
       return null;
     }
 
@@ -61,7 +67,7 @@ export function jwtActorContext(config: AppConfig) {
     const claims = token ? verifyToken(token, config) : null;
     const actorId = claims?.h2r_employee_id || claims?.identity_id;
 
-    if (!claims || !actorId) {
+    if (!claims || typeof actorId !== "string" || !actorId.trim()) {
       if (config.requireJwt && req.path.startsWith("/mesh") && req.path !== "/mesh/ready") {
         res.status(401).json({ title: "authentication_required", status: 401, detail: "A valid bearer token is required" });
         return;
@@ -70,6 +76,7 @@ export function jwtActorContext(config: AppConfig) {
       return;
     }
 
+    res.locals.verifiedActorId = actorId;
     req.headers[config.actorIdHeader] = actorId;
     req.headers["x-identity-id"] = claims.identity_id ?? actorId;
     delete req.headers["x-actor-tier"];

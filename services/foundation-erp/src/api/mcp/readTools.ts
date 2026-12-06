@@ -4,6 +4,8 @@ import { HttpError } from "../../utils/errors";
 import { engineGet } from "./engineClients";
 import { ReadModelEntry, getReadModelEntry, readModel, tableColumns } from "./readModel";
 import type { McpToolDefinition } from "./registry";
+import { myWorkTool } from "./myWork";
+import { nextStepsTool } from "./nextSteps";
 
 const MAX_LIMIT = 100;
 const CHILD_ROW_LIMIT = 50;
@@ -189,11 +191,12 @@ function findHandler(e: ReadModelEntry) {
     });
     const fields = [...new Set([...summaryColumns(e, visible), ...e.labelColumns.filter((c) => visible.includes(c))])];
     const rows = db
-      .prepare(`SELECT ${fields.map(quote).join(", ")} FROM ${quote(e.table)} WHERE ${where} LIMIT ${MAX_FIND_CANDIDATES}`)
+      .prepare(`SELECT ${fields.map(quote).join(", ")} FROM ${quote(e.table)} WHERE ${where} LIMIT ${MAX_FIND_CANDIDATES + 1}`)
       .all(...params) as Array<Record<string, unknown>>;
 
     const pk = e.primaryKey && e.primaryKey !== "rowid" ? e.primaryKey : fields[0];
-    const scored = rows
+    const truncated = rows.length > MAX_FIND_CANDIDATES;
+    const scored = rows.slice(0, MAX_FIND_CANDIDATES)
       .map((row) => {
         const label = e.labelColumns.map((c) => row[c]).filter((v) => v !== null && v !== undefined && v !== "").join(" ") || String(row[pk]);
         return {
@@ -204,18 +207,15 @@ function findHandler(e: ReadModelEntry) {
           summary: row
         };
       })
-      .sort((a, b) => b.score - a.score || a.label.localeCompare(b.label))
-      .slice(0, input.limit ?? 10);
+      .sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
 
-    const top = scored[0]?.score ?? 0;
-    const ambiguous = scored.filter((c) => c.score === top).length > 1;
+    const ambiguous = scored.length > 1 || truncated;
     return {
       table: e.table,
       query: input.text,
-      candidates: scored,
+      candidates: scored.slice(0, input.limit ?? 10),
       ambiguous,
-      // Only set when exactly one best candidate exists; otherwise ask the user to disambiguate.
-      resolved: scored.length > 0 && !ambiguous ? scored[0].id : undefined
+      resolved: scored.length === 1 && !truncated ? scored[0].id : undefined
     };
   };
 }
@@ -337,6 +337,8 @@ function safeJson(value: unknown): unknown {
 function crossCuttingTools(): McpToolDefinition[] {
   const base = { riskLevel: "Low" as const, kind: "read" as const };
   return [
+    myWorkTool,
+    nextStepsTool,
     {
       ...base,
       name: "erp_list_tables",

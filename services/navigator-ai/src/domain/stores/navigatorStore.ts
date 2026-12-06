@@ -218,6 +218,12 @@ export function getApprovalRequest(approvalRequestId: string): ApprovalRequestRe
   };
 }
 
+export function isMcpApprovalRequest(approvalRequestId: string): boolean {
+  return Boolean(db.prepare(
+    "SELECT 1 FROM navigator_mcp_approval WHERE approval_request_id = ?"
+  ).get(approvalRequestId));
+}
+
 export function listApprovalRequests(input: {
   domain?: string;
   aggregateType?: string;

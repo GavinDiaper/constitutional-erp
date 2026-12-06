@@ -21,7 +21,7 @@ import {
   SessionContext,
   SimulationResult
 } from "../contracts/navigatorTypes";
-import { getApprovalRequest, listApprovalRequests, listNavigatorEvents, recordApprovalRequest, recordGovernanceOutcome, recordNavigatorEvent, recordRanking, recordSimulation } from "../domain/stores/navigatorStore";
+import { getApprovalRequest, isMcpApprovalRequest, listApprovalRequests, listNavigatorEvents, recordApprovalRequest, recordGovernanceOutcome, recordNavigatorEvent, recordRanking, recordSimulation } from "../domain/stores/navigatorStore";
 import { updateApprovalRequest } from "../domain/stores/navigatorStore";
 import { LlmClient } from "../llm/types";
 import { HttpError } from "../utils/errors";
@@ -968,6 +968,10 @@ export class NavigatorService {
     const existing = getApprovalRequest(input.approvalRequestId);
     if (!existing) {
       throw new HttpError(404, "approval_not_found", `Approval request '${input.approvalRequestId}' was not found`);
+    }
+
+    if (isMcpApprovalRequest(input.approvalRequestId)) {
+      throw new HttpError(409, "mcp_approval_requires_secure_route", "MCP proposals must use the authenticated MCP approval workflow");
     }
 
     if (existing.status !== "PENDING" && !(existing.status === "ESCALATED" && input.status !== "ESCALATED")) {

@@ -10,6 +10,7 @@ export interface EventActor {
   meshAsserted?: boolean;
   // Mesh-signed record of the governance decision that allowed this action; stored on the event, not the actor.
   meshGovernance?: Record<string, unknown>;
+  mcpApproval?: { viaMcp: true; approvalRequestId: string; approverId: string };
 }
 
 export interface GovernanceContext {
@@ -36,8 +37,10 @@ export interface DomainEvent {
 export function appendEvent(event: DomainEvent): string {
   const eventId = event.eventId ?? newId("EVT-");
   try {
-    const { meshGovernance, ...actorForLog } = event.actor ?? ({} as EventActor);
-    const governance = event.governance || meshGovernance ? { ...event.governance, ...(meshGovernance ? { mesh: meshGovernance } : {}) } : undefined;
+    const { meshGovernance, mcpApproval, ...actorForLog } = event.actor ?? ({} as EventActor);
+    const governance = event.governance || meshGovernance || mcpApproval
+      ? { ...event.governance, ...(meshGovernance ? { mesh: meshGovernance } : {}), ...(mcpApproval ? { mcp: mcpApproval } : {}) }
+      : undefined;
     db.prepare(
       `INSERT INTO event (
         event_id, entity_id, entity_type, event_type, version, timestamp, payload, correlation_id, causation_id, actor, governance_json

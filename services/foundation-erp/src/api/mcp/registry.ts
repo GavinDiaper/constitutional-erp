@@ -110,3 +110,15 @@ export function buildRegistry(definitions: McpToolDefinition[], fallbackHandler?
   }
   return registry;
 }
+
+export function validateHandlerCoverage(
+  definitions: Pick<McpFunctionDef, "name">[],
+  handlers: Record<string, unknown>
+): void {
+  const names = new Set(definitions.map((definition) => definition.name));
+  const missing = [...names].filter((name) => typeof handlers[name] !== "function");
+  const unlisted = Object.keys(handlers).filter((name) => !names.has(name));
+  if (missing.length || unlisted.length) {
+    throw new Error(`MCP handler coverage mismatch: missing [${missing.join(", ")}]; unlisted [${unlisted.join(", ")}]`);
+  }
+}
