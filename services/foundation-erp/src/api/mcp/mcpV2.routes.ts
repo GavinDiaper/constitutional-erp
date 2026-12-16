@@ -10,7 +10,8 @@ import { proposeAssignmentActivation } from "./assignmentProposal";
 import { getMyWork, myWorkInputSchema } from "./myWork";
 import { getAssignmentNextSteps, nextStepsInputSchema } from "./nextSteps";
 import {
-  findBusinessPartnerForMcpV2, findInventoryOrganizationForMcpV2, findLegalEntityForMcpV2, findSkuForMcpV2
+  findBusinessPartnerForMcpV2, findInventoryBinForMcpV2, findInventoryOrganizationForMcpV2,
+  findLegalEntityForMcpV2, findSkuForMcpV2
 } from "./readTools";
 
 const requestSchema = z.object({
@@ -31,7 +32,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization"]),
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -108,6 +109,7 @@ const reviewedTools = {
   r2r_find_legal_entity: ["r2r", "LegalEntity", "find", "read"],
   inv_find_sku: ["inv", "Sku", "find", "read"],
   inv_find_organization: ["inv", "Organization", "find", "read"],
+  inv_find_bin: ["inv", "Bin", "find", "read"],
   erp_get_my_work: ["sys", "Approval", "get", "read"],
   erp_get_next_steps: ["sys", "NextSteps", "get", "read"]
 } as const;
@@ -164,7 +166,7 @@ export async function dispatchMcpV2(
   }
   if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" ||
       functionName === "o2c_find_customer" || functionName === "r2r_find_legal_entity" ||
-      functionName === "inv_find_sku" || functionName === "inv_find_organization") {
+      functionName === "inv_find_sku" || functionName === "inv_find_organization" || functionName === "inv_find_bin") {
     const search = lookupInputSchema.safeParse(toolInput);
     if (!search.success) throw new HttpError(400, "invalid_input", "Invalid lookup input");
     const target = {
@@ -173,7 +175,8 @@ export async function dispatchMcpV2(
       o2c_find_customer: { domain: "O2C", resource: "customer", table: "o2c_customer" },
       r2r_find_legal_entity: { domain: "R2R", resource: "legal_entity", table: "r2r_legal_entity" },
       inv_find_sku: { domain: "INV", resource: "sku", table: "inv_sku" },
-      inv_find_organization: { domain: "INV", resource: "organization", table: "inv_organization" }
+      inv_find_organization: { domain: "INV", resource: "organization", table: "inv_organization" },
+      inv_find_bin: { domain: "INV", resource: "bin", table: "inv_bin" }
     } as const;
     const { domain, resource, table } = target[functionName];
     await requireReadAccess(config, actorId, domain, resource);
@@ -185,7 +188,9 @@ export async function dispatchMcpV2(
           ? findSkuForMcpV2(search.data)
           : functionName === "inv_find_organization"
             ? findInventoryOrganizationForMcpV2(search.data)
-            : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
+            : functionName === "inv_find_bin"
+              ? findInventoryBinForMcpV2(search.data)
+              : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
     const result = lookupResultSchema.safeParse(raw);
     if (!result.success || result.data.table !== table || result.data.query !== search.data.text ||
         result.data.candidates.length > (search.data.limit ?? 10)) {

@@ -1062,6 +1062,54 @@ test("inventory organization lookup fails closed on INV authority failures", asy
   }
 });
 
+test("inventory bin lookup enforces INV authority and returns only bin code candidates", async () => {
+  const timestamp = new Date().toISOString();
+  const organizationId = `ORG-BIN-MCP-${randomUUID()}`;
+  const binId = `BIN-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO inv_organization
+    (organization_id, name, inventory_asset_account_code, cogs_account_code, created_at, updated_at)
+    VALUES (?, ?, 'PRIVATE-ASSET', 'PRIVATE-COGS', ?, ?)`)
+    .run(organizationId, "MCP Bin Test Organization", timestamp, timestamp);
+  db.prepare(`INSERT INTO inv_bin
+    (bin_id, organization_id, bin_code, zone, aisle, is_active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 1, ?, ?)`)
+    .run(binId, organizationId, "MCP-BIN-A01", "PRIVATE-ZONE", "PRIVATE-AISLE", timestamp, timestamp);
+  const body = { functionName: "inv_find_bin", input: { text: "MCP-BIN-A01" } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-INVENTORY")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: binId, label: "MCP-BIN-A01", score: 1 }]);
+  assert.equal(result.body.result.resolved, binId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-INVENTORY", action: "read", domain: "INV",
+    context: { requesterId: "EMP-INVENTORY", resourceType: "bin" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  assert.equal(serialized.includes(organizationId), false);
+  assert.equal(serialized.includes("PRIVATE-ZONE"), false);
+  assert.equal(serialized.includes("PRIVATE-AISLE"), false);
+  assert.deepEqual((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-INVENTORY")}`)
+    .send({ functionName: "inv_find_bin", input: { text: "PRIVATE-ZONE" } })).body.result.candidates, []);
+});
+
+test("inventory bin lookup fails closed on INV authority failures", async () => {
+  const body = { functionName: "inv_find_bin", input: { text: "MCP-BIN-A01" } };
+  try {
+    for (const [testMode, status] of [["tier0", 403], ["denied", 403], ["contradictory", 403], ["error", 503], ["malformed", 502]] as const) {
+      readMode = testMode;
+      const response = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-INVENTORY")}`).send(body);
+      assert.equal(response.status, status, testMode);
+      assert.equal(response.body.result, undefined);
+      assert.equal(response.headers["cache-control"], "no-store");
+    }
+  } finally {
+    readMode = "allow";
+  }
+});
+
 test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
   const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1271,13 +1319,14 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
           : req.body.functionName === "o2c_find_customer" ? "o2c_customer"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
-              : req.body.functionName === "inv_find_sku" ? "inv_sku" : "inv_organization";
+              : req.body.functionName === "inv_find_sku" ? "inv_sku"
+                : req.body.functionName === "inv_find_organization" ? "inv_organization" : "inv_bin";
       return res.json({
         functionName: req.body.functionName,
         internal: "do not forward",
@@ -1370,6 +1419,13 @@ test("Mesh rejects a malformed success from Foundation", async () => {
       assert.equal(organization.status, 502, text);
       assert.equal(JSON.stringify(organization.body).includes("private@example.test"), false);
     }
+    for (const text of ["private", "wrong-query", "wrong-table", "contradictory"]) {
+      const bin = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`)
+        .send({ functionName: "inv_find_bin", input: { text } });
+      assert.equal(bin.status, 502, text);
+      assert.equal(JSON.stringify(bin.body).includes("private@example.test"), false);
+    }
     const work = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
       .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "erp_get_my_work", input: {} });
     assert.equal(work.status, 502);
@@ -1406,7 +1462,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -1435,6 +1491,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 27, method: "tools/list" });
   assert.equal(organizationCatalog.status, 200);
   assert.deepEqual(organizationCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["inv_find_organization"]);
+  const binCatalog = await request(meshApp).post(`${endpoint}?domain=inv&entity=bin`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 30, method: "tools/list" });
+  assert.equal(binCatalog.status, 200);
+  assert.deepEqual(binCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["inv_find_bin"]);
   const filtered = await request(meshApp).post(`${endpoint}?domain=h2r&entity=assignment`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
@@ -1477,6 +1538,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(organizationLookup.status, 200, JSON.stringify(organizationLookup.body));
   assert.equal(organizationLookup.body.result.structuredContent.table, "inv_organization");
   assert.deepEqual(JSON.parse(organizationLookup.body.result.content[0].text), organizationLookup.body.result.structuredContent);
+  const binLookup = await post({ jsonrpc: "2.0", id: 31, method: "tools/call",
+    params: { name: "inv_find_bin", arguments: { text: "MCP-BIN-A01" } } });
+  assert.equal(binLookup.status, 200, JSON.stringify(binLookup.body));
+  assert.equal(binLookup.body.result.structuredContent.table, "inv_bin");
+  assert.deepEqual(JSON.parse(binLookup.body.result.content[0].text), binLookup.body.result.structuredContent);
   const myWork = await post({ jsonrpc: "2.0", id: 5, method: "tools/call",
     params: { name: "erp_get_my_work", arguments: { limit: 1 } } });
   assert.equal(myWork.status, 200, JSON.stringify(myWork.body));
@@ -1521,6 +1587,10 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
       params: { name: "inv_find_organization", arguments: { text: "MCP Inventory Warehouse" } } });
     assert.equal(deniedOrganization.body.result.isError, true);
     assert.equal(JSON.parse(deniedOrganization.body.result.content[0].text).code, "read_forbidden");
+    const deniedBin = await post({ jsonrpc: "2.0", id: 32, method: "tools/call",
+      params: { name: "inv_find_bin", arguments: { text: "MCP-BIN-A01" } } });
+    assert.equal(deniedBin.body.result.isError, true);
+    assert.equal(JSON.parse(deniedBin.body.result.content[0].text).code, "read_forbidden");
   } finally {
     readMode = "allow";
   }
@@ -1621,7 +1691,8 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       : req.body.params?.name === "o2c_find_customer" ? "o2c_customer"
         : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity"
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
-            : req.body.params?.name === "inv_find_organization" ? "inv_organization" : "h2r_employee";
+            : req.body.params?.name === "inv_find_organization" ? "inv_organization"
+              : req.body.params?.name === "inv_find_bin" ? "inv_bin" : "h2r_employee";
     return res.json({ jsonrpc: "2.0", id: req.body.id, result: {
       content: [{ type: "text", text: JSON.stringify({
         table, query: "Alice", candidates: [{ id: "EMP-1", label: "Alice", score: 1, email: "private@example.test" }],
@@ -1668,6 +1739,10 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       params: { name: "inv_find_organization", arguments: { text: "Alice" } } });
     assert.equal(organizationCall.status, 502);
     assert.equal(JSON.stringify(organizationCall.body).includes("private@example.test"), false);
+    const binCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 8, method: "tools/call",
+      params: { name: "inv_find_bin", arguments: { text: "Alice" } } });
+    assert.equal(binCall.status, 502);
+    assert.equal(JSON.stringify(binCall.body).includes("private@example.test"), false);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

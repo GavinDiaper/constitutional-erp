@@ -279,6 +279,20 @@ export function findInventoryOrganizationForMcpV2(input: { text: string; limit?:
   })(input);
 }
 
+export function findInventoryBinForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("inv_bin");
+  if (!entry || entry.domain !== "inv" || entry.entity !== "bin" || entry.primaryKey !== "bin_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "Inventory bin lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["bin_code"],
+    searchColumns: ["bin_code", "bin_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

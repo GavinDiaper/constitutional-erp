@@ -125,6 +125,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find inventory SKUs by SKU code or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "inv_find_organization"
             ? "Find inventory organizations by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
+            : tool.name === "inv_find_bin"
+            ? "Find inventory bins by bin code or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.description;
           return { name: tool.name, description, inputSchema };
         });
