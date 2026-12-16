@@ -11,7 +11,7 @@ import { getMyWork, myWorkInputSchema } from "./myWork";
 import { getAssignmentNextSteps, nextStepsInputSchema } from "./nextSteps";
 import {
   findBusinessPartnerForMcpV2, findInventoryBinForMcpV2, findInventoryOrganizationForMcpV2,
-  findLegalEntityForMcpV2, findSkuForMcpV2
+  findLegalEntityForMcpV2, findProjectForMcpV2, findSkuForMcpV2
 } from "./readTools";
 
 const requestSchema = z.object({
@@ -32,7 +32,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin"]),
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -43,7 +43,7 @@ const lookupResultSchema = z.object({
   ? value.resolved === undefined
   : value.candidates.length <= 1 && value.resolved === value.candidates[0]?.id);
 
-async function requireReadAccess(config: AppConfig, actorId: string, domain: "H2R" | "P2P" | "O2C" | "R2R" | "INV", resourceType: string): Promise<number> {
+async function requireReadAccess(config: AppConfig, actorId: string, domain: "H2R" | "P2P" | "O2C" | "R2R" | "INV" | "PROJ", resourceType: string): Promise<number> {
   if (!config.authorityEngineUrl) {
     throw new HttpError(503, "authority_not_configured", "Authority engine URL is required for MCP reads");
   }
@@ -110,6 +110,7 @@ const reviewedTools = {
   inv_find_sku: ["inv", "Sku", "find", "read"],
   inv_find_organization: ["inv", "Organization", "find", "read"],
   inv_find_bin: ["inv", "Bin", "find", "read"],
+  proj_find_project: ["proj", "Project", "find", "read"],
   erp_get_my_work: ["sys", "Approval", "get", "read"],
   erp_get_next_steps: ["sys", "NextSteps", "get", "read"]
 } as const;
@@ -166,7 +167,8 @@ export async function dispatchMcpV2(
   }
   if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" ||
       functionName === "o2c_find_customer" || functionName === "r2r_find_legal_entity" ||
-      functionName === "inv_find_sku" || functionName === "inv_find_organization" || functionName === "inv_find_bin") {
+      functionName === "inv_find_sku" || functionName === "inv_find_organization" || functionName === "inv_find_bin" ||
+      functionName === "proj_find_project") {
     const search = lookupInputSchema.safeParse(toolInput);
     if (!search.success) throw new HttpError(400, "invalid_input", "Invalid lookup input");
     const target = {
@@ -176,7 +178,8 @@ export async function dispatchMcpV2(
       r2r_find_legal_entity: { domain: "R2R", resource: "legal_entity", table: "r2r_legal_entity" },
       inv_find_sku: { domain: "INV", resource: "sku", table: "inv_sku" },
       inv_find_organization: { domain: "INV", resource: "organization", table: "inv_organization" },
-      inv_find_bin: { domain: "INV", resource: "bin", table: "inv_bin" }
+      inv_find_bin: { domain: "INV", resource: "bin", table: "inv_bin" },
+      proj_find_project: { domain: "PROJ", resource: "project", table: "proj_project" }
     } as const;
     const { domain, resource, table } = target[functionName];
     await requireReadAccess(config, actorId, domain, resource);
@@ -190,7 +193,9 @@ export async function dispatchMcpV2(
             ? findInventoryOrganizationForMcpV2(search.data)
             : functionName === "inv_find_bin"
               ? findInventoryBinForMcpV2(search.data)
-              : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
+              : functionName === "proj_find_project"
+                ? findProjectForMcpV2(search.data)
+                : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
     const result = lookupResultSchema.safeParse(raw);
     if (!result.success || result.data.table !== table || result.data.query !== search.data.text ||
         result.data.candidates.length > (search.data.limit ?? 10)) {

@@ -5,7 +5,7 @@
 
 	const client = new McpRpcClient();
 	let tools: McpTool[] = [];
-	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'p2p_find_supplier' | 'o2c_find_customer' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' = 'h2r_find_employee';
+	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'p2p_find_supplier' | 'o2c_find_customer' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' = 'h2r_find_employee';
 	let lookupText = '';
 	let assignmentId = '';
 	let preview: Record<string, unknown> | null = null;
@@ -105,9 +105,10 @@
 				<option value="inv_find_sku">Inventory SKU</option>
 				<option value="inv_find_organization">Inventory organization</option>
 				<option value="inv_find_bin">Inventory bin</option>
+				<option value="proj_find_project">Project</option>
 			</select>
 		</label>
-		<label class="text-sm">{lookupKind === 'inv_find_sku' ? 'SKU code or ID' : lookupKind === 'inv_find_bin' ? 'Bin code or ID' : lookupKind === 'inv_find_organization' ? 'Name or ID' : 'Name'}
+		<label class="text-sm">{lookupKind === 'inv_find_sku' ? 'SKU code or ID' : lookupKind === 'inv_find_bin' ? 'Bin code or ID' : lookupKind === 'inv_find_organization' || lookupKind === 'proj_find_project' ? 'Name or ID' : 'Name'}
 			<input class="block rounded-md border bg-[var(--input-bg)] px-2 py-1" bind:value={lookupText} disabled={busy} required />
 		</label>
 		<button class="btn-ghost rounded-md px-3 py-1 text-sm" disabled={busy || !lookupText.trim()}>Find</button>

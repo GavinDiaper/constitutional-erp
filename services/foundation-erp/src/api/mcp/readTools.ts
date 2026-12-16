@@ -293,6 +293,20 @@ export function findInventoryBinForMcpV2(input: { text: string; limit?: number }
   })(input);
 }
 
+export function findProjectForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("proj_project");
+  if (!entry || entry.domain !== "proj" || entry.entity !== "project" || entry.primaryKey !== "project_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "Project lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["name"],
+    searchColumns: ["name", "project_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
