@@ -67,7 +67,7 @@ const nextStepsResultSchema = z.object({
       : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
 });
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity"]),
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -90,14 +90,16 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
     return proposal.data;
   }
   if (invocation.functionName === "h2r_find_employee" || invocation.functionName === "p2p_find_supplier" ||
-      invocation.functionName === "o2c_find_customer" || invocation.functionName === "r2r_find_legal_entity") {
+      invocation.functionName === "o2c_find_customer" || invocation.functionName === "r2r_find_legal_entity" ||
+      invocation.functionName === "inv_find_sku") {
     const search = lookupInputSchema.safeParse(invocation.input);
     const lookup = lookupResultSchema.safeParse(value);
     const table = {
       h2r_find_employee: "h2r_employee",
       p2p_find_supplier: "p2p_supplier",
       o2c_find_customer: "o2c_customer",
-      r2r_find_legal_entity: "r2r_legal_entity"
+      r2r_find_legal_entity: "r2r_legal_entity",
+      inv_find_sku: "inv_sku"
     }[invocation.functionName];
     if (!search.success || !lookup.success || lookup.data.table !== table || lookup.data.query !== search.data.text ||
         lookup.data.candidates.length > (search.data.limit ?? 10)) {
@@ -193,6 +195,7 @@ const rpcToolDomains = {
   p2p_find_supplier: ["p2p", "Supplier"],
   o2c_find_customer: ["o2c", "Customer"],
   r2r_find_legal_entity: ["r2r", "LegalEntity"],
+  inv_find_sku: ["inv", "Sku"],
   erp_get_my_work: ["sys", "Approval"],
   erp_get_next_steps: ["sys", "NextSteps"]
 } as const;
@@ -216,9 +219,9 @@ function validateRpcResponse(
   } else if (request.method === "tools/list") {
     const catalog = z.object({
       tools: z.array(z.object({
-        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "erp_get_my_work", "erp_get_next_steps"]),
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "erp_get_my_work", "erp_get_next_steps"]),
         description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
-      }).strict()).max(8)
+      }).strict()).max(9)
     }).strict().safeParse(parsed.data.result);
     if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
         catalog.data.tools.some((tool) => {

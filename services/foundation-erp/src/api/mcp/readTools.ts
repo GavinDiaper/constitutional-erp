@@ -251,6 +251,20 @@ export function findLegalEntityForMcpV2(input: { text: string; limit?: number })
   })(input);
 }
 
+export function findSkuForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("inv_sku");
+  if (!entry || entry.domain !== "inv" || entry.entity !== "sku" || entry.primaryKey !== "sku_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "Inventory SKU lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["sku_code"],
+    searchColumns: ["sku_code", "sku_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
