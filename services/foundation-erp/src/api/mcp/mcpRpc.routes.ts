@@ -119,6 +119,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find suppliers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "o2c_find_customer"
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
+            : tool.name === "r2r_find_legal_entity"
+            ? "Find legal entities by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.description;
           return { name: tool.name, description, inputSchema };
         });

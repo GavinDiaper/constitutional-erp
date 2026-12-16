@@ -48,6 +48,7 @@ let governanceChecked: Array<Record<string, unknown>> = [];
 let assignmentId: string;
 let employeeId: string;
 let positionId: string;
+let legalEntityId: string;
 
 function token(employeeId: string, signingSecret = jwtSecret): string {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
@@ -892,6 +893,82 @@ test("customer lookup fails closed on identity and O2C authority failures", asyn
   }
 });
 
+test("legal entity lookup enforces R2R authority and returns only minimal candidates", async () => {
+  const { createLegalEntity } = await import("../src/domain/r2r/legalEntity/legalEntityService");
+  const first = createLegalEntity({ name: "MCP Lookup Legal Entity", currencyCode: "USD", locale: "private-locale" }) as { legal_entity_id: string };
+  const second = createLegalEntity({ name: "MCP Lookup Legal Entity Two", currencyCode: "EUR" }) as { legal_entity_id: string };
+  legalEntityId = first.legal_entity_id;
+  const invoke = (input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-LEGAL-ENTITY")}`).set("x-actor-id", "EMP-SPOOF")
+      .send({ functionName: "r2r_find_legal_entity", input, ...extra });
+  checked = [];
+  const unique = await invoke({ text: first.legal_entity_id });
+  assert.equal(unique.status, 200, JSON.stringify(unique.body));
+  assert.equal(unique.headers["cache-control"], "no-store");
+  assert.deepEqual(unique.body.result.candidates, [{ id: first.legal_entity_id, label: "MCP Lookup Legal Entity", score: 1 }]);
+  assert.equal(unique.body.result.resolved, first.legal_entity_id);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-LEGAL-ENTITY", action: "read", domain: "R2R",
+    context: { requesterId: "EMP-LEGAL-ENTITY", resourceType: "legal_entity" }
+  }]);
+  const multiple = await invoke({ text: "MCP Lookup Legal Entity", limit: 1 });
+  assert.equal(multiple.status, 200);
+  assert.equal(multiple.body.result.ambiguous, true);
+  assert.equal(multiple.body.result.resolved, undefined);
+  assert.equal(multiple.body.result.candidates.length, 1);
+  const all = await invoke({ text: "MCP Lookup Legal Entity" });
+  assert.deepEqual(new Set(all.body.result.candidates.map((candidate: { id: string }) => candidate.id)),
+    new Set([first.legal_entity_id, second.legal_entity_id]));
+  for (const candidate of all.body.result.candidates) {
+    assert.deepEqual(Object.keys(candidate).sort(), ["id", "label", "score"]);
+  }
+  assert.equal(JSON.stringify(all.body.result).includes("USD"), false);
+  assert.equal(JSON.stringify(all.body.result).includes("private-locale"), false);
+  assert.deepEqual((await invoke({ text: "USD" })).body.result.candidates, []);
+  assert.deepEqual((await invoke({ text: "private-locale" })).body.result.candidates, []);
+  assert.deepEqual((await invoke({ text: "MCP Lookup Legal%" })).body.result.candidates, []);
+  assert.equal((await invoke({ text: "Legal Entity", fields: ["currency_code"] })).status, 400);
+  assert.equal((await invoke({ text: "Legal Entity", limit: 26 })).status, 400);
+  assert.equal((await invoke({ text: "   " })).status, 400);
+  assert.equal((await invoke({ text: "Legal Entity" }, { dryRun: true })).status, 400);
+
+  const { invokeMcpTool } = await import("../src/api/mcp/mcp.routes");
+  const legacy = await invokeMcpTool("r2r_find_legal_entity", { text: "MCP Lookup Legal Entity" }, { type: "user", id: "EMP-LEGAL-ENTITY" }) as { candidates: Array<{ id: string }> };
+  assert.ok(legacy.candidates.some((candidate) => candidate.id === first.legal_entity_id));
+
+  const insert = db.prepare("INSERT INTO r2r_legal_entity (legal_entity_id, name, currency_code, created_at, updated_at) VALUES (?, ?, 'USD', ?, ?)");
+  db.transaction(() => {
+    for (let i = 0; i < 201; i++) insert.run(`LE-MCP-BOUND-${i}`, "MCP Legal Entity Bound", "2026-01-01", "2026-01-01");
+  })();
+  const bounded = await invoke({ text: "MCP Legal Entity Bound", limit: 25 });
+  assert.equal(bounded.status, 200);
+  assert.equal(bounded.body.result.candidates.length, 25);
+  assert.equal(bounded.body.result.ambiguous, true);
+  assert.equal(bounded.body.result.resolved, undefined);
+});
+
+test("legal entity lookup fails closed on identity and R2R authority failures", async () => {
+  const body = { functionName: "r2r_find_legal_entity", input: { text: "MCP Lookup Legal Entity" } };
+  assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("x-actor-id", "EMP-LEGAL-ENTITY").send(body)).status, 401);
+  assert.equal((await request(foundationApp).post("/api/v1/mcp/v2/invoke")
+    .set(headers(body, "EMP-LEGAL-ENTITY", String(Date.now()), "incorrect-secret"))
+    .send(body)).status, 401);
+  try {
+    for (const [testMode, status] of [["tier0", 403], ["denied", 403], ["contradictory", 403], ["error", 503], ["malformed", 502]] as const) {
+      readMode = testMode;
+      const response = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-LEGAL-ENTITY")}`).send(body);
+      assert.equal(response.status, status, testMode);
+      assert.equal(response.body.result, undefined);
+      assert.equal(response.headers["cache-control"], "no-store");
+    }
+  } finally {
+    readMode = "allow";
+  }
+});
+
 test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
   const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -926,7 +1003,7 @@ test("Authority denials, zero-tier decisions and failures do not expose results"
 
 test("unreviewed reads and other writes remain disabled on MCP v2", async () => {
   checked = [];
-  for (const functionName of ["h2r_get_employee", "o2c_get_customer", "p2p_approve_requisition", "h2r_create_position"]) {
+  for (const functionName of ["h2r_get_employee", "o2c_get_customer", "p2p_approve_requisition", "r2r_get_legal_entity", "h2r_create_position"]) {
     const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
       .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName, input: {} });
     assert.equal(result.status, 503, functionName);
@@ -1101,10 +1178,11 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "p2p_find_supplier", "o2c_find_customer"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
-        : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier" : "o2c_customer";
+        : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
+          : req.body.functionName === "o2c_find_customer" ? "o2c_customer" : "r2r_legal_entity";
       return res.json({
         functionName: req.body.functionName,
         internal: "do not forward",
@@ -1176,6 +1254,13 @@ test("Mesh rejects a malformed success from Foundation", async () => {
       assert.equal(customer.status, 502, text);
       assert.equal(JSON.stringify(customer.body).includes("private@example.test"), false);
     }
+    for (const text of ["private", "wrong-query", "wrong-table", "contradictory"]) {
+      const legalEntity = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`)
+        .send({ functionName: "r2r_find_legal_entity", input: { text } });
+      assert.equal(legalEntity.status, 502, text);
+      assert.equal(JSON.stringify(legalEntity.body).includes("private@example.test"), false);
+    }
     const work = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
       .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "erp_get_my_work", input: {} });
     assert.equal(work.status, 502);
@@ -1212,7 +1297,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position", "o2c_find_customer", "p2p_find_supplier"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position", "o2c_find_customer", "p2p_find_supplier", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -1226,6 +1311,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(customerCatalog.status, 200);
   assert.deepEqual(customerCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["o2c_find_customer"]);
   assert.equal(customerCatalog.body.result.tools[0].description.includes("email"), false);
+  const legalEntityCatalog = await request(meshApp).post(`${endpoint}?domain=r2r&entity=legalentity`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 21, method: "tools/list" });
+  assert.equal(legalEntityCatalog.status, 200);
+  assert.deepEqual(legalEntityCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["r2r_find_legal_entity"]);
   const filtered = await request(meshApp).post(`${endpoint}?domain=h2r&entity=assignment`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
@@ -1252,6 +1342,12 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(customerLookup.body.result.structuredContent.table, "o2c_customer");
   assert.equal(customerLookup.body.result.structuredContent.ambiguous, true);
   assert.deepEqual(JSON.parse(customerLookup.body.result.content[0].text), customerLookup.body.result.structuredContent);
+  const legalEntityLookup = await post({ jsonrpc: "2.0", id: 22, method: "tools/call",
+    params: { name: "r2r_find_legal_entity", arguments: { text: "MCP Lookup Legal Entity", limit: 1 } } });
+  assert.equal(legalEntityLookup.status, 200, JSON.stringify(legalEntityLookup.body));
+  assert.equal(legalEntityLookup.body.result.structuredContent.table, "r2r_legal_entity");
+  assert.equal(legalEntityLookup.body.result.structuredContent.ambiguous, true);
+  assert.deepEqual(JSON.parse(legalEntityLookup.body.result.content[0].text), legalEntityLookup.body.result.structuredContent);
   const myWork = await post({ jsonrpc: "2.0", id: 5, method: "tools/call",
     params: { name: "erp_get_my_work", arguments: { limit: 1 } } });
   assert.equal(myWork.status, 200, JSON.stringify(myWork.body));
@@ -1284,6 +1380,10 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
       params: { name: "o2c_find_customer", arguments: { text: "MCP Lookup Customer" } } });
     assert.equal(deniedCustomer.body.result.isError, true);
     assert.equal(JSON.parse(deniedCustomer.body.result.content[0].text).code, "read_forbidden");
+    const deniedLegalEntity = await post({ jsonrpc: "2.0", id: 23, method: "tools/call",
+      params: { name: "r2r_find_legal_entity", arguments: { text: "MCP Lookup Legal Entity" } } });
+    assert.equal(deniedLegalEntity.body.result.isError, true);
+    assert.equal(JSON.parse(deniedLegalEntity.body.result.content[0].text).code, "read_forbidden");
   } finally {
     readMode = "allow";
   }
@@ -1381,7 +1481,8 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       ] } });
     }
     const table = req.body.params?.name === "p2p_find_supplier" ? "p2p_supplier"
-      : req.body.params?.name === "o2c_find_customer" ? "o2c_customer" : "h2r_employee";
+      : req.body.params?.name === "o2c_find_customer" ? "o2c_customer"
+        : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity" : "h2r_employee";
     return res.json({ jsonrpc: "2.0", id: req.body.id, result: {
       content: [{ type: "text", text: JSON.stringify({
         table, query: "Alice", candidates: [{ id: "EMP-1", label: "Alice", score: 1, email: "private@example.test" }],
@@ -1416,6 +1517,10 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       params: { name: "o2c_find_customer", arguments: { text: "Alice" } } });
     assert.equal(customerCall.status, 502);
     assert.equal(JSON.stringify(customerCall.body).includes("private@example.test"), false);
+    const legalEntityCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 5, method: "tools/call",
+      params: { name: "r2r_find_legal_entity", arguments: { text: "Alice" } } });
+    assert.equal(legalEntityCall.status, 502);
+    assert.equal(JSON.stringify(legalEntityCall.body).includes("private@example.test"), false);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

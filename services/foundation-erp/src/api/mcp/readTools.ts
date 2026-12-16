@@ -237,6 +237,20 @@ export function findBusinessPartnerForMcpV2(kind: "supplier" | "customer", input
   })(input);
 }
 
+export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("r2r_legal_entity");
+  if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "Legal entity lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["name"],
+    searchColumns: ["name", "legal_entity_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

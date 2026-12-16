@@ -5,7 +5,7 @@
 
 	const client = new McpRpcClient();
 	let tools: McpTool[] = [];
-	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'p2p_find_supplier' | 'o2c_find_customer' = 'h2r_find_employee';
+	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'p2p_find_supplier' | 'o2c_find_customer' | 'r2r_find_legal_entity' = 'h2r_find_employee';
 	let lookupText = '';
 	let assignmentId = '';
 	let preview: Record<string, unknown> | null = null;
@@ -101,6 +101,7 @@
 				<option value="h2r_find_position">Position</option>
 				<option value="p2p_find_supplier">Supplier</option>
 				<option value="o2c_find_customer">Customer</option>
+				<option value="r2r_find_legal_entity">Legal entity</option>
 			</select>
 		</label>
 		<label class="text-sm">Name
