@@ -379,6 +379,22 @@ export function findEmployeeCostRateForMcpV2(input: { text: string; limit?: numb
   })(input);
 }
 
+export function findLaborRateCardForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_labor_rate_card");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "labor_rate_card" || entry.primaryKey !== "rate_card_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R labor-rate-card lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["rate_card_type"],
+    searchColumns: ["rate_card_id", "rate_card_type"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "organization_id", "employee_id", "cost_element_id",
+      "currency", "base_rate", "effective_from", "effective_until", "approval_status",
+      "approved_by", "approved_at", "created_by", "created_at", "version", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

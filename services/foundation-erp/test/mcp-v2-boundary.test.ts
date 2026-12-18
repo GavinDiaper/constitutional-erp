@@ -1306,6 +1306,43 @@ test("employee cost-rate lookup enforces H2R authority and excludes compensation
   assert.equal(serialized.includes("EMP-APPROVER-PRIVATE"), false);
 });
 
+test("labor rate-card lookup enforces H2R authority and excludes compensation and approvals", async () => {
+  const timestamp = new Date().toISOString();
+  db.prepare(`CREATE TABLE IF NOT EXISTS h2r_employee_master (
+    employee_id TEXT PRIMARY KEY
+  )`).run();
+  db.prepare("INSERT OR IGNORE INTO h2r_employee_master (employee_id) VALUES (?)").run(employeeId);
+  const organization = db.prepare("SELECT organization_id FROM inv_organization LIMIT 1").get() as
+    { organization_id: string } | undefined;
+  const costElement = db.prepare("SELECT cost_element_id FROM r2r_cost_element LIMIT 1").get() as
+    { cost_element_id: string } | undefined;
+  assert.ok(organization);
+  assert.ok(costElement);
+  const rateCardId = `RATE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO h2r_labor_rate_card
+    (rate_card_id, organization_id, employee_id, rate_card_type, cost_element_id, currency, base_rate,
+     effective_from, effective_until, approval_status, approved_by, approved_at, created_by, created_at, updated_at)
+    VALUES (?, ?, ?, 'Contract', ?, 'GBP', 777.77, '2099-01-01', '2099-12-31',
+     'Approved', 'EMP-RATE-APPROVER', ?, 'EMP-RATE-CREATOR', ?, ?)`)
+    .run(rateCardId, organization.organization_id, employeeId, costElement.cost_element_id, timestamp, timestamp, timestamp);
+  const body = { functionName: "h2r_find_labor_rate_card", input: { text: "Contract" } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-RATE-CARD")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: rateCardId, label: "Contract", score: 1 }]);
+  assert.equal(result.body.result.resolved, rateCardId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-RATE-CARD", action: "read", domain: "H2R",
+    context: { requesterId: "EMP-RATE-CARD", resourceType: "labor_rate_card" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  assert.equal(serialized.includes(employeeId), false);
+  assert.equal(serialized.includes("777.77"), false);
+  assert.equal(serialized.includes("GBP"), false);
+  assert.equal(serialized.includes("EMP-RATE-APPROVER"), false);
+});
+
 test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
   const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1515,13 +1552,14 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
         : req.body.functionName === "h2r_find_employee_skill" ? "h2r_employee_skill"
         : req.body.functionName === "h2r_find_employee_availability" ? "h2r_employee_availability"
         : req.body.functionName === "h2r_find_employee_cost_rate" ? "h2r_employee_cost_rate"
+        : req.body.functionName === "h2r_find_labor_rate_card" ? "h2r_labor_rate_card"
         : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
           : req.body.functionName === "o2c_find_customer" ? "o2c_customer"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
@@ -1678,7 +1716,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
