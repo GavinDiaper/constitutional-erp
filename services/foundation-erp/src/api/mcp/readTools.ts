@@ -412,6 +412,23 @@ export function findTimesheetForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findTimesheetImportBatchForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_timesheet_import_batch");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "timesheet_import_batch" ||
+      entry.primaryKey !== "import_batch_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R timesheet-import-batch lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["status"],
+    searchColumns: ["import_batch_id", "status"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "organization_id", "source_filename", "content_hash",
+      "row_count", "valid_row_count", "error_row_count", "normalized_rows_json",
+      "validation_errors_json", "timesheet_ids_json", "imported_by", "created_at", "committed_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
