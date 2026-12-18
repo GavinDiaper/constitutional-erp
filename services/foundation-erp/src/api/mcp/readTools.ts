@@ -335,6 +335,20 @@ export function findAssignmentForMcpV2(input: { text: string; limit?: number }) 
   })(input);
 }
 
+export function findEmployeeSkillForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_employee_skill");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "employee_skill" || entry.primaryKey !== "skill_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R employee-skill lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["skill_name"],
+    searchColumns: ["skill_name", "skill_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "employee_id", "proficiency", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

@@ -1215,6 +1215,29 @@ test("assignment lookup enforces H2R authority and excludes state and dates", as
   assert.equal(serialized.includes("2026-"), false);
 });
 
+test("employee skill lookup enforces H2R authority and excludes employee and proficiency", async () => {
+  const timestamp = new Date().toISOString();
+  const skillId = `SKILL-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO h2r_employee_skill
+    (skill_id, employee_id, skill_name, proficiency, created_at, updated_at)
+    VALUES (?, ?, 'MCP TypeScript', 'PRIVATE-EXPERT', ?, ?)`)
+    .run(skillId, employeeId, timestamp, timestamp);
+  const body = { functionName: "h2r_find_employee_skill", input: { text: "MCP TypeScript" } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-SKILL")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: skillId, label: "MCP TypeScript", score: 1 }]);
+  assert.equal(result.body.result.resolved, skillId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-SKILL", action: "read", domain: "H2R",
+    context: { requesterId: "EMP-SKILL", resourceType: "employee_skill" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  assert.equal(serialized.includes(employeeId), false);
+  assert.equal(serialized.includes("PRIVATE-EXPERT"), false);
+});
+
 test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
   const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1584,7 +1607,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_skill", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)

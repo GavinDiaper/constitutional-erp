@@ -5,7 +5,7 @@
 
 	const client = new McpRpcClient();
 	let tools: McpTool[] = [];
-	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'h2r_find_assignment' | 'p2p_find_supplier' | 'o2c_find_customer' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' | 'proj_find_wbs_element' = 'h2r_find_employee';
+	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'h2r_find_assignment' | 'h2r_find_employee_skill' | 'p2p_find_supplier' | 'o2c_find_customer' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' | 'proj_find_wbs_element' = 'h2r_find_employee';
 	let lookupText = '';
 	let assignmentId = '';
 	let preview: Record<string, unknown> | null = null;
@@ -100,6 +100,7 @@
 				<option value="h2r_find_employee">Employee</option>
 				<option value="h2r_find_position">Position</option>
 				<option value="h2r_find_assignment">Assignment</option>
+				<option value="h2r_find_employee_skill">Employee skill</option>
 				<option value="p2p_find_supplier">Supplier</option>
 				<option value="o2c_find_customer">Customer</option>
 				<option value="r2r_find_legal_entity">Legal entity</option>
