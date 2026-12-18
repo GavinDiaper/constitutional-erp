@@ -349,6 +349,20 @@ export function findEmployeeSkillForMcpV2(input: { text: string; limit?: number 
   })(input);
 }
 
+export function findEmployeeAvailabilityForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_employee_availability");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "employee_availability" || entry.primaryKey !== "availability_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R employee-availability lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["work_date"],
+    searchColumns: ["work_date", "availability_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "employee_id", "available_hours", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
