@@ -1406,6 +1406,33 @@ test("timesheet import-batch lookup enforces H2R authority and excludes import d
   }
 });
 
+test("vendor-rate lookup enforces H2R authority and excludes compensation and contractor details", async () => {
+  const timestamp = new Date().toISOString();
+  const rateId = `VENDOR-RATE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO h2r_vendor_rate
+    (vendor_rate_id, contractor_id, vendor_name, role, hourly_rate, currency,
+     effective_from, effective_until, status, created_at, updated_at)
+    VALUES (?, 'CONTRACTOR-PRIVATE-MCP', 'MCP Private Vendor', 'PRIVATE-Senior Engineer',
+     888.88, 'GBP', '2099-01-01', '2099-12-31', 'Active', ?, ?)`)
+    .run(rateId, timestamp, timestamp);
+  const body = { functionName: "h2r_find_vendor_rate", input: { text: "MCP Private Vendor" } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-VENDOR-RATE")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: rateId, label: "MCP Private Vendor", score: 1 }]);
+  assert.equal(result.body.result.resolved, rateId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-VENDOR-RATE", action: "read", domain: "H2R",
+    context: { requesterId: "EMP-VENDOR-RATE", resourceType: "vendor_rate" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  for (const privateValue of ["CONTRACTOR-PRIVATE-MCP", "PRIVATE-Senior Engineer", "888.88", "GBP",
+    "2099-01-01", "2099-12-31"]) {
+    assert.equal(serialized.includes(privateValue), false, privateValue);
+  }
+});
+
 test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
   const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1615,7 +1642,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -1625,6 +1652,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
         : req.body.functionName === "h2r_find_labor_rate_card" ? "h2r_labor_rate_card"
         : req.body.functionName === "h2r_find_timesheet" ? "h2r_timesheet"
         : req.body.functionName === "h2r_find_timesheet_import_batch" ? "h2r_timesheet_import_batch"
+        : req.body.functionName === "h2r_find_vendor_rate" ? "h2r_vendor_rate"
         : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
           : req.body.functionName === "o2c_find_customer" ? "o2c_customer"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
@@ -1781,7 +1809,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)

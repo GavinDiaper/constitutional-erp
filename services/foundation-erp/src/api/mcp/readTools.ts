@@ -429,6 +429,21 @@ export function findTimesheetImportBatchForMcpV2(input: { text: string; limit?: 
   })(input);
 }
 
+export function findVendorRateForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_vendor_rate");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "vendor_rate" || entry.primaryKey !== "vendor_rate_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R vendor-rate lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["vendor_name"],
+    searchColumns: ["vendor_name", "vendor_rate_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "contractor_id", "role", "hourly_rate", "currency",
+      "effective_from", "effective_until", "status", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
