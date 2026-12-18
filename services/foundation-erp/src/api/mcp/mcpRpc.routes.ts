@@ -117,6 +117,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
           } : tool.inputSchema;
           const description = tool.name === "p2p_find_supplier"
             ? "Find suppliers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
+            : tool.name === "h2r_find_assignment"
+            ? "Find assignments by assignment, employee or position ID. Returns minimal candidates; state and dates are excluded."
             : tool.name === "o2c_find_customer"
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "r2r_find_legal_entity"
