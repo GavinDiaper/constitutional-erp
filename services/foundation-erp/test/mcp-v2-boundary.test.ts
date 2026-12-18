@@ -1160,6 +1160,43 @@ test("project lookup fails closed on PROJ authority failures", async () => {
   }
 });
 
+test("project WBS lookup enforces PROJ authority and returns only name and code candidates", async () => {
+  const timestamp = new Date().toISOString();
+  const organizationId = `ORG-WBS-MCP-${randomUUID()}`;
+  const projectId = `PRJ-WBS-MCP-${randomUUID()}`;
+  const wbsId = `WBS-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO inv_organization (organization_id, name, created_at, updated_at)
+    VALUES (?, ?, ?, ?)`).run(organizationId, "MCP WBS Organization", timestamp, timestamp);
+  db.prepare(`INSERT INTO proj_project
+    (project_id, name, project_type, status, budget_amount, actual_cost_amount,
+     default_wip_account_id, default_close_account_id, start_date, project_manager_id, organization_id,
+     created_at, created_by, last_event_at)
+    VALUES (?, 'MCP WBS Project', 'Internal', 'Draft', 0, 0, 'WIP', 'CLOSE',
+     '2026-01-01', 'PRIVATE-MANAGER', ?, ?, 'EMP-WBS-MCP', ?)`)
+    .run(projectId, organizationId, timestamp, timestamp);
+  db.prepare(`INSERT INTO proj_wbs_element
+    (wbs_element_id, project_id, wbs_code, name, phase_name, status, created_by, created_at, updated_at)
+    VALUES (?, ?, 'MCP-WBS-1', 'MCP Foundation WBS', 'PRIVATE-PHASE', 'Active', 'EMP-WBS-MCP', ?, ?)`)
+    .run(wbsId, projectId, timestamp, timestamp);
+  const body = { functionName: "proj_find_wbs_element", input: { text: "MCP-WBS-1" } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-PROJECT")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: wbsId, label: "MCP Foundation WBS", score: 0.4 }]);
+  assert.equal(result.body.result.resolved, wbsId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-PROJECT", action: "read", domain: "PROJ",
+    context: { requesterId: "EMP-PROJECT", resourceType: "wbs_element" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  assert.equal(serialized.includes(projectId), false);
+  assert.equal(serialized.includes("PRIVATE-PHASE"), false);
+  assert.deepEqual((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-PROJECT")}`)
+    .send({ functionName: "proj_find_wbs_element", input: { text: "PRIVATE-PHASE" } })).body.result.candidates, []);
+});
+
 test("MCP v2 rejects unauthenticated or tampered identities and inputs", async () => {
   const body = { functionName: "h2r_find_position", input: { text: "MCP Analyst" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1369,7 +1406,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
@@ -1377,7 +1414,8 @@ test("Mesh rejects a malformed success from Foundation", async () => {
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
               : req.body.functionName === "inv_find_sku" ? "inv_sku"
                 : req.body.functionName === "inv_find_organization" ? "inv_organization"
-                  : req.body.functionName === "inv_find_bin" ? "inv_bin" : "proj_project";
+                  : req.body.functionName === "inv_find_bin" ? "inv_bin"
+                    : req.body.functionName === "proj_find_project" ? "proj_project" : "proj_wbs_element";
       return res.json({
         functionName: req.body.functionName,
         internal: "do not forward",
@@ -1484,6 +1522,13 @@ test("Mesh rejects a malformed success from Foundation", async () => {
       assert.equal(project.status, 502, text);
       assert.equal(JSON.stringify(project.body).includes("private@example.test"), false);
     }
+    for (const text of ["private", "wrong-query", "wrong-table", "contradictory"]) {
+      const wbs = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`)
+        .send({ functionName: "proj_find_wbs_element", input: { text } });
+      assert.equal(wbs.status, 502, text);
+      assert.equal(JSON.stringify(wbs.body).includes("private@example.test"), false);
+    }
     const work = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
       .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "erp_get_my_work", input: {} });
     assert.equal(work.status, 502);
@@ -1520,7 +1565,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_employee", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -1559,6 +1604,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 33, method: "tools/list" });
   assert.equal(projectCatalog.status, 200);
   assert.deepEqual(projectCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["proj_find_project"]);
+  const wbsCatalog = await request(meshApp).post(`${endpoint}?domain=proj&entity=wbs_element`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 36, method: "tools/list" });
+  assert.equal(wbsCatalog.status, 200);
+  assert.deepEqual(wbsCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["proj_find_wbs_element"]);
   const filtered = await request(meshApp).post(`${endpoint}?domain=h2r&entity=assignment`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
@@ -1611,6 +1661,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(projectLookup.status, 200, JSON.stringify(projectLookup.body));
   assert.equal(projectLookup.body.result.structuredContent.table, "proj_project");
   assert.deepEqual(JSON.parse(projectLookup.body.result.content[0].text), projectLookup.body.result.structuredContent);
+  const wbsLookup = await post({ jsonrpc: "2.0", id: 37, method: "tools/call",
+    params: { name: "proj_find_wbs_element", arguments: { text: "MCP-WBS-1" } } });
+  assert.equal(wbsLookup.status, 200, JSON.stringify(wbsLookup.body));
+  assert.equal(wbsLookup.body.result.structuredContent.table, "proj_wbs_element");
+  assert.deepEqual(JSON.parse(wbsLookup.body.result.content[0].text), wbsLookup.body.result.structuredContent);
   const myWork = await post({ jsonrpc: "2.0", id: 5, method: "tools/call",
     params: { name: "erp_get_my_work", arguments: { limit: 1 } } });
   assert.equal(myWork.status, 200, JSON.stringify(myWork.body));
@@ -1663,6 +1718,10 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
       params: { name: "proj_find_project", arguments: { text: "MCP Infrastructure Project" } } });
     assert.equal(deniedProject.body.result.isError, true);
     assert.equal(JSON.parse(deniedProject.body.result.content[0].text).code, "read_forbidden");
+    const deniedWbs = await post({ jsonrpc: "2.0", id: 38, method: "tools/call",
+      params: { name: "proj_find_wbs_element", arguments: { text: "MCP-WBS-1" } } });
+    assert.equal(deniedWbs.body.result.isError, true);
+    assert.equal(JSON.parse(deniedWbs.body.result.content[0].text).code, "read_forbidden");
   } finally {
     readMode = "allow";
   }
@@ -1765,7 +1824,8 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
             : req.body.params?.name === "inv_find_organization" ? "inv_organization"
               : req.body.params?.name === "inv_find_bin" ? "inv_bin"
-                : req.body.params?.name === "proj_find_project" ? "proj_project" : "h2r_employee";
+                : req.body.params?.name === "proj_find_project" ? "proj_project"
+                  : req.body.params?.name === "proj_find_wbs_element" ? "proj_wbs_element" : "h2r_employee";
     return res.json({ jsonrpc: "2.0", id: req.body.id, result: {
       content: [{ type: "text", text: JSON.stringify({
         table, query: "Alice", candidates: [{ id: "EMP-1", label: "Alice", score: 1, email: "private@example.test" }],
@@ -1820,6 +1880,10 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       params: { name: "proj_find_project", arguments: { text: "Alice" } } });
     assert.equal(projectCall.status, 502);
     assert.equal(JSON.stringify(projectCall.body).includes("private@example.test"), false);
+    const wbsCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 10, method: "tools/call",
+      params: { name: "proj_find_wbs_element", arguments: { text: "Alice" } } });
+    assert.equal(wbsCall.status, 502);
+    assert.equal(JSON.stringify(wbsCall.body).includes("private@example.test"), false);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

@@ -11,7 +11,7 @@ import { getMyWork, myWorkInputSchema } from "./myWork";
 import { getAssignmentNextSteps, nextStepsInputSchema } from "./nextSteps";
 import {
   findBusinessPartnerForMcpV2, findInventoryBinForMcpV2, findInventoryOrganizationForMcpV2,
-  findLegalEntityForMcpV2, findProjectForMcpV2, findSkuForMcpV2
+  findLegalEntityForMcpV2, findProjectForMcpV2, findProjectWbsForMcpV2, findSkuForMcpV2
 } from "./readTools";
 
 const requestSchema = z.object({
@@ -32,7 +32,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project"]),
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -111,6 +111,7 @@ const reviewedTools = {
   inv_find_organization: ["inv", "Organization", "find", "read"],
   inv_find_bin: ["inv", "Bin", "find", "read"],
   proj_find_project: ["proj", "Project", "find", "read"],
+  proj_find_wbs_element: ["proj", "WbsElement", "find", "read"],
   erp_get_my_work: ["sys", "Approval", "get", "read"],
   erp_get_next_steps: ["sys", "NextSteps", "get", "read"]
 } as const;
@@ -123,7 +124,11 @@ export function isReviewedMcpV2Tool(tool: McpTool): boolean {
 }
 
 export function listReviewedMcpV2Tools(registry: McpRegistry, filter: { domain?: string; entity?: string } = {}): McpTool[] {
-  return registry.list(filter).filter(isReviewedMcpV2Tool);
+  const normalized = {
+    ...filter,
+    entity: filter.entity?.replace(/[_-]/g, "")
+  };
+  return registry.list(normalized).filter(isReviewedMcpV2Tool);
 }
 
 export async function dispatchMcpV2(
@@ -168,7 +173,7 @@ export async function dispatchMcpV2(
   if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" ||
       functionName === "o2c_find_customer" || functionName === "r2r_find_legal_entity" ||
       functionName === "inv_find_sku" || functionName === "inv_find_organization" || functionName === "inv_find_bin" ||
-      functionName === "proj_find_project") {
+      functionName === "proj_find_project" || functionName === "proj_find_wbs_element") {
     const search = lookupInputSchema.safeParse(toolInput);
     if (!search.success) throw new HttpError(400, "invalid_input", "Invalid lookup input");
     const target = {
@@ -179,7 +184,8 @@ export async function dispatchMcpV2(
       inv_find_sku: { domain: "INV", resource: "sku", table: "inv_sku" },
       inv_find_organization: { domain: "INV", resource: "organization", table: "inv_organization" },
       inv_find_bin: { domain: "INV", resource: "bin", table: "inv_bin" },
-      proj_find_project: { domain: "PROJ", resource: "project", table: "proj_project" }
+      proj_find_project: { domain: "PROJ", resource: "project", table: "proj_project" },
+      proj_find_wbs_element: { domain: "PROJ", resource: "wbs_element", table: "proj_wbs_element" }
     } as const;
     const { domain, resource, table } = target[functionName];
     await requireReadAccess(config, actorId, domain, resource);
@@ -195,7 +201,9 @@ export async function dispatchMcpV2(
               ? findInventoryBinForMcpV2(search.data)
               : functionName === "proj_find_project"
                 ? findProjectForMcpV2(search.data)
-                : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
+                : functionName === "proj_find_wbs_element"
+                  ? findProjectWbsForMcpV2(search.data)
+                  : findBusinessPartnerForMcpV2(functionName === "p2p_find_supplier" ? "supplier" : "customer", search.data);
     const result = lookupResultSchema.safeParse(raw);
     if (!result.success || result.data.table !== table || result.data.query !== search.data.text ||
         result.data.candidates.length > (search.data.limit ?? 10)) {

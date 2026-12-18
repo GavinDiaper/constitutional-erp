@@ -67,7 +67,7 @@ const nextStepsResultSchema = z.object({
       : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
 });
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project"]),
+  table: z.enum(["h2r_employee", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -92,7 +92,8 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
   if (invocation.functionName === "h2r_find_employee" || invocation.functionName === "p2p_find_supplier" ||
       invocation.functionName === "o2c_find_customer" || invocation.functionName === "r2r_find_legal_entity" ||
       invocation.functionName === "inv_find_sku" || invocation.functionName === "inv_find_organization" ||
-      invocation.functionName === "inv_find_bin" || invocation.functionName === "proj_find_project") {
+      invocation.functionName === "inv_find_bin" || invocation.functionName === "proj_find_project" ||
+      invocation.functionName === "proj_find_wbs_element") {
     const search = lookupInputSchema.safeParse(invocation.input);
     const lookup = lookupResultSchema.safeParse(value);
     const table = {
@@ -103,7 +104,8 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       inv_find_sku: "inv_sku",
       inv_find_organization: "inv_organization",
       inv_find_bin: "inv_bin",
-      proj_find_project: "proj_project"
+      proj_find_project: "proj_project",
+      proj_find_wbs_element: "proj_wbs_element"
     }[invocation.functionName];
     if (!search.success || !lookup.success || lookup.data.table !== table || lookup.data.query !== search.data.text ||
         lookup.data.candidates.length > (search.data.limit ?? 10)) {
@@ -203,6 +205,7 @@ const rpcToolDomains = {
   inv_find_organization: ["inv", "Organization"],
   inv_find_bin: ["inv", "Bin"],
   proj_find_project: ["proj", "Project"],
+  proj_find_wbs_element: ["proj", "WbsElement"],
   erp_get_my_work: ["sys", "Approval"],
   erp_get_next_steps: ["sys", "NextSteps"]
 } as const;
@@ -226,15 +229,16 @@ function validateRpcResponse(
   } else if (request.method === "tools/list") {
     const catalog = z.object({
       tools: z.array(z.object({
-        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "erp_get_my_work", "erp_get_next_steps"]),
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
         description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
-      }).strict()).max(12)
+      }).strict()).max(13)
     }).strict().safeParse(parsed.data.result);
     if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
         catalog.data.tools.some((tool) => {
           const [domain, entity] = rpcToolDomains[tool.name];
           return (filter.domain !== undefined && filter.domain !== domain) ||
-            (filter.entity !== undefined && filter.entity.toLowerCase() !== entity.toLowerCase());
+              (filter.entity !== undefined &&
+                filter.entity.replace(/[_-]/g, "").toLowerCase() !== entity.toLowerCase());
         })) {
       throw new HttpError(502, "invalid_foundation_response", "Invalid MCP tool list");
     }

@@ -307,6 +307,20 @@ export function findProjectForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findProjectWbsForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("proj_wbs_element");
+  if (!entry || entry.domain !== "proj" || entry.entity !== "wbs_element" || entry.primaryKey !== "wbs_element_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "Project WBS lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["name"],
+    searchColumns: ["wbs_code", "name", "wbs_element_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

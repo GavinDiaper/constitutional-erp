@@ -92,7 +92,7 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
   assert.deepEqual(reviewed.map((tool) => tool.name).sort(), [
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment",
     "h2r_find_employee", "h2r_find_position", "inv_find_bin", "inv_find_organization", "inv_find_sku",
-    "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "r2r_find_legal_entity"
+    "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "h2r", entity: "assignment" })
     .map((tool) => tool.name), ["h2r_activate_assignment"]);
@@ -105,6 +105,8 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "inv", entity: "bin" }).map((tool) => tool.name), ["inv_find_bin"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "proj", entity: "project" })
     .map((tool) => tool.name), ["proj_find_project"]);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "proj", entity: "wbs_element" })
+    .map((tool) => tool.name), ["proj_find_wbs_element"]);
 
   const assignment = mcpRegistry.get("h2r_activate_assignment");
   assert.ok(assignment);
