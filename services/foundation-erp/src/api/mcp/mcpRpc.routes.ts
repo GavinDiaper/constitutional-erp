@@ -123,6 +123,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find employee skills by skill name or ID. Returns minimal candidates; employee and proficiency details are excluded."
             : tool.name === "h2r_find_employee_availability"
             ? "Find employee availability by date or availability ID. Returns minimal candidates; employee and hours are excluded."
+            : tool.name === "h2r_find_employee_cost_rate"
+            ? "Find employee cost-rate records by ID or effective date. Returns minimal candidates; employee, organization, currency and hourly-rate details are excluded."
             : tool.name === "o2c_find_customer"
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "r2r_find_legal_entity"

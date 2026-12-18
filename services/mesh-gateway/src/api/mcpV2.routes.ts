@@ -67,7 +67,7 @@ const nextStepsResultSchema = z.object({
       : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
 });
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "p2p_supplier", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -95,7 +95,8 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       invocation.functionName === "inv_find_sku" || invocation.functionName === "inv_find_organization" ||
       invocation.functionName === "inv_find_bin" || invocation.functionName === "proj_find_project" ||
       invocation.functionName === "proj_find_wbs_element" || invocation.functionName === "h2r_find_employee_skill" ||
-      invocation.functionName === "h2r_find_employee_availability") {
+      invocation.functionName === "h2r_find_employee_availability" ||
+      invocation.functionName === "h2r_find_employee_cost_rate") {
     const search = lookupInputSchema.safeParse(invocation.input);
     const lookup = lookupResultSchema.safeParse(value);
     const table = {
@@ -103,6 +104,7 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       h2r_find_assignment: "h2r_assignment",
       h2r_find_employee_skill: "h2r_employee_skill",
       h2r_find_employee_availability: "h2r_employee_availability",
+      h2r_find_employee_cost_rate: "h2r_employee_cost_rate",
       p2p_find_supplier: "p2p_supplier",
       o2c_find_customer: "o2c_customer",
       r2r_find_legal_entity: "r2r_legal_entity",
@@ -206,6 +208,7 @@ const rpcToolDomains = {
   h2r_find_assignment: ["h2r", "Assignment"],
   h2r_find_employee_skill: ["h2r", "EmployeeSkill"],
   h2r_find_employee_availability: ["h2r", "EmployeeAvailability"],
+  h2r_find_employee_cost_rate: ["h2r", "EmployeeCostRate"],
   p2p_find_supplier: ["p2p", "Supplier"],
   o2c_find_customer: ["o2c", "Customer"],
   r2r_find_legal_entity: ["r2r", "LegalEntity"],
@@ -237,9 +240,9 @@ function validateRpcResponse(
   } else if (request.method === "tools/list") {
     const catalog = z.object({
       tools: z.array(z.object({
-        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
         description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
-      }).strict()).max(16)
+      }).strict()).max(17)
     }).strict().safeParse(parsed.data.result);
     if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
         catalog.data.tools.some((tool) => {

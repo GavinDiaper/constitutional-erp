@@ -363,6 +363,22 @@ export function findEmployeeAvailabilityForMcpV2(input: { text: string; limit?: 
   })(input);
 }
 
+export function findEmployeeCostRateForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_employee_cost_rate");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "employee_cost_rate" || entry.primaryKey !== "employee_cost_rate_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R employee-cost-rate lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["effective_from"],
+    searchColumns: ["employee_cost_rate_id", "effective_from"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "employee_id", "organization_id", "cost_element_id",
+      "currency", "hourly_rate", "effective_until", "status", "approved_by", "approved_at",
+      "created_by", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
