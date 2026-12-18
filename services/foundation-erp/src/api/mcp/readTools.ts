@@ -395,6 +395,23 @@ export function findLaborRateCardForMcpV2(input: { text: string; limit?: number 
   })(input);
 }
 
+export function findTimesheetForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_timesheet");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "timesheet" || entry.primaryKey !== "timesheet_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R timesheet lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["status"],
+    searchColumns: ["timesheet_id", "status"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "organization_id", "employee_id", "timesheet_period_start",
+      "timesheet_period_end", "timesheet_period_year", "timesheet_period_month", "total_hours",
+      "total_cost", "approval_status", "submitted_by", "submitted_at", "approved_by",
+      "approved_at", "rejection_reason", "line_count", "created_by", "created_at", "version", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

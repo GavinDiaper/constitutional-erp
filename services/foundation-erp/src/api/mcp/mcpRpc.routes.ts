@@ -127,6 +127,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find employee cost-rate records by ID or effective date. Returns minimal candidates; employee, organization, currency and hourly-rate details are excluded."
             : tool.name === "h2r_find_labor_rate_card"
             ? "Find labor rate cards by ID or card type. Returns minimal candidates; employee, organization, currency, compensation and approval details are excluded."
+            : tool.name === "h2r_find_timesheet"
+            ? "Find timesheets by ID or status. Returns minimal candidates; employee, period, hours, cost and approval details are excluded."
             : tool.name === "o2c_find_customer"
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "r2r_find_legal_entity"
