@@ -795,6 +795,42 @@ test("supplier lookup enforces P2P authority and exposes only name and ID matche
   assert.equal(bounded.body.result.resolved, undefined);
 });
 
+test("requisition lookup enforces P2P authority and exposes only requisition IDs", async () => {
+  const requisitionId = `REQ-MCP-${randomUUID()}`;
+  const timestamp = new Date().toISOString();
+  db.prepare(`INSERT INTO p2p_requisition
+    (requisition_id, requester, state, total_amount, created_at, updated_at)
+    VALUES (?, 'EMP-PRIVATE-REQUESTER', 'Submitted', 987654.32, ?, ?)`)
+    .run(requisitionId, timestamp, timestamp);
+  const body = { functionName: "p2p_find_requisition", input: { text: requisitionId } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-REQUISITION")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: requisitionId, label: requisitionId, score: 1 }]);
+  assert.equal(result.body.result.resolved, requisitionId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-REQUISITION", action: "read", domain: "P2P",
+    context: { requesterId: "EMP-REQUISITION", resourceType: "requisition" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  assert.equal(serialized.includes("EMP-PRIVATE-REQUESTER"), false);
+  assert.equal(serialized.includes("Submitted"), false);
+  assert.equal(serialized.includes("987654.32"), false);
+
+  try {
+    for (const [testMode, status] of [["tier0", 403], ["denied", 403], ["contradictory", 403], ["error", 503], ["malformed", 502]] as const) {
+      readMode = testMode;
+      const denied = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-REQUISITION")}`).send(body);
+      assert.equal(denied.status, status, testMode);
+      assert.equal(denied.body.result, undefined);
+    }
+  } finally {
+    readMode = "allow";
+  }
+});
+
 test("supplier lookup fails closed on identity and P2P authority failures", async () => {
   const body = { functionName: "p2p_find_supplier", input: { text: "MCP Lookup Supplier" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1642,7 +1678,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "p2p_find_requisition", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -1654,6 +1690,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
         : req.body.functionName === "h2r_find_timesheet_import_batch" ? "h2r_timesheet_import_batch"
         : req.body.functionName === "h2r_find_vendor_rate" ? "h2r_vendor_rate"
         : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
+        : req.body.functionName === "p2p_find_requisition" ? "p2p_requisition"
           : req.body.functionName === "o2c_find_customer" ? "o2c_customer"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
               : req.body.functionName === "inv_find_sku" ? "inv_sku"
@@ -1809,7 +1846,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku",     "o2c_find_customer", "p2p_find_requisition", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -1817,6 +1854,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(supplierCatalog.status, 200);
   assert.deepEqual(supplierCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["p2p_find_supplier"]);
   assert.equal(supplierCatalog.body.result.tools[0].description.includes("email"), false);
+  const requisitionCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=requisition`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 16, method: "tools/list" });
+  assert.equal(requisitionCatalog.status, 200);
+  assert.deepEqual(requisitionCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["p2p_find_requisition"]);
   const customerCatalog = await request(meshApp).post(`${endpoint}?domain=o2c&entity=customer`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 18, method: "tools/list" });
@@ -1874,6 +1916,10 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(supplierLookup.body.result.structuredContent.table, "p2p_supplier");
   assert.equal(supplierLookup.body.result.structuredContent.ambiguous, true);
   assert.deepEqual(JSON.parse(supplierLookup.body.result.content[0].text), supplierLookup.body.result.structuredContent);
+  const requisitionLookup = await post({ jsonrpc: "2.0", id: 17, method: "tools/call",
+    params: { name: "p2p_find_requisition", arguments: { text: "REQ" } } });
+  assert.equal(requisitionLookup.status, 200, JSON.stringify(requisitionLookup.body));
+  assert.equal(requisitionLookup.body.result.structuredContent.table, "p2p_requisition");
   const customerLookup = await post({ jsonrpc: "2.0", id: 19, method: "tools/call",
     params: { name: "o2c_find_customer", arguments: { text: "MCP Lookup Customer", limit: 1 } } });
   assert.equal(customerLookup.status, 200, JSON.stringify(customerLookup.body));
@@ -2064,6 +2110,7 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       ] } });
     }
     const table = req.body.params?.name === "p2p_find_supplier" ? "p2p_supplier"
+      : req.body.params?.name === "p2p_find_requisition" ? "p2p_requisition"
       : req.body.params?.name === "o2c_find_customer" ? "o2c_customer"
         : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity"
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
@@ -2101,6 +2148,10 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       params: { name: "p2p_find_supplier", arguments: { text: "Alice" } } });
     assert.equal(supplierCall.status, 502);
     assert.equal(JSON.stringify(supplierCall.body).includes("private@example.test"), false);
+    const requisitionCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 11, method: "tools/call",
+      params: { name: "p2p_find_requisition", arguments: { text: "REQ" } } });
+    assert.equal(requisitionCall.status, 502);
+    assert.equal(JSON.stringify(requisitionCall.body).includes("private@example.test"), false);
     const customerCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 4, method: "tools/call",
       params: { name: "o2c_find_customer", arguments: { text: "Alice" } } });
     assert.equal(customerCall.status, 502);
