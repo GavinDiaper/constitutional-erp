@@ -535,6 +535,22 @@ export function findRequisitionLineForMcpV2(input: { text: string; limit?: numbe
   })(input);
 }
 
+export function findPurchaseOrderLineForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("p2p_purchase_order_line");
+  if (!entry || entry.domain !== "p2p" || entry.entity !== "purchase_order_line" ||
+      entry.primaryKey !== "po_line_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "P2P purchase-order-line lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["description"],
+    searchColumns: ["po_line_id", "description"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "po_id", "quantity", "unit_price",
+      "line_total", "created_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
