@@ -504,6 +504,21 @@ export function findSupplierInvoiceForMcpV2(input: { text: string; limit?: numbe
   })(input);
 }
 
+export function findApPaymentForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("p2p_ap_payment");
+  if (!entry || entry.domain !== "p2p" || entry.entity !== "ap_payment" || entry.primaryKey !== "ap_payment_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "P2P AP-payment lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["state"],
+    searchColumns: ["ap_payment_id", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "supplier_invoice_id", "amount", "executed_at",
+      "version", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

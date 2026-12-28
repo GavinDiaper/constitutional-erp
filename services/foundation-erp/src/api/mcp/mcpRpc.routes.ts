@@ -125,6 +125,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find P2P goods receipts by receipt ID or state. Returns minimal candidates; PO, receive time and timestamps are excluded."
             : tool.name === "p2p_find_supplier_invoice"
             ? "Find P2P supplier invoices by invoice ID or state. Returns minimal candidates; PO, amounts and timestamps are excluded."
+            : tool.name === "p2p_find_ap_payment"
+            ? "Find P2P AP payments by payment ID or state. Returns minimal candidates; invoice, amount and execution timestamps are excluded."
             : tool.name === "h2r_find_assignment"
             ? "Find assignments by assignment, employee or position ID. Returns minimal candidates; state and dates are excluded."
             : tool.name === "h2r_find_employee_skill"
