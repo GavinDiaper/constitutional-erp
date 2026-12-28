@@ -153,6 +153,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find contractor accruals by accrual ID or status. Returns minimal candidates; timesheet, labor, contractor, supplier, project, currency, amount and journal links are excluded."
             : tool.name === "h2r_find_timesheet_line"
             ? "Find timesheet lines by line ID or work date. Returns minimal candidates; timesheet, project, task, cost, hours, rates and line descriptions are excluded."
+            : tool.name === "h2r_find_credential"
+            ? "Find credentials by credential ID, type or status. Returns minimal candidates; employee, issue/expiry dates and timestamps are excluded."
             : tool.name === "o2c_find_customer"
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "r2r_find_legal_entity"

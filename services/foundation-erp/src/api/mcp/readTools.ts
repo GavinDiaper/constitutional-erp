@@ -479,6 +479,22 @@ export function findTimesheetLineForMcpV2(input: { text: string; limit?: number 
   })(input);
 }
 
+export function findCredentialForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_credential");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "credential" ||
+      entry.primaryKey !== "credential_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R credential lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["type"],
+    searchColumns: ["credential_id", "type", "status"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "employee_id", "issued_date", "expiry_date",
+      "created_at", "updated_at"]
+  })(input);
+}
+
 export function findRequisitionForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("p2p_requisition");
   if (!entry || entry.domain !== "p2p" || entry.entity !== "requisition" || entry.primaryKey !== "requisition_id") {

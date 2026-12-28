@@ -19,7 +19,7 @@ import {
   findSupplierInvoiceTimesheetAccrualForMcpV2,
   findSupplierInvoiceForMcpV2,
   findSkuForMcpV2, findVendorRateForMcpV2, findContractorAccrualForMcpV2,
-  findTimesheetLineForMcpV2
+  findTimesheetLineForMcpV2, findCredentialForMcpV2
 } from "./readTools";
 
 const requestSchema = z.object({
@@ -40,7 +40,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -120,6 +120,7 @@ const reviewedTools = {
   h2r_find_timesheet: ["h2r", "Timesheet", "find", "read"],
   h2r_find_timesheet_import_batch: ["h2r", "TimesheetImportBatch", "find", "read"],
   h2r_find_timesheet_line: ["h2r", "TimesheetLine", "find", "read"],
+  h2r_find_credential: ["h2r", "Credential", "find", "read"],
   h2r_find_vendor_rate: ["h2r", "VendorRate", "find", "read"],
   h2r_find_contractor_accrual: ["h2r", "ContractorAccrual", "find", "read"],
   p2p_find_supplier: ["p2p", "Supplier", "find", "read"],
@@ -205,6 +206,7 @@ export async function dispatchMcpV2(
       functionName === "h2r_find_labor_rate_card" || functionName === "h2r_find_timesheet" ||
       functionName === "h2r_find_timesheet_import_batch" || functionName === "h2r_find_vendor_rate" ||
       functionName === "h2r_find_timesheet_line" ||
+      functionName === "h2r_find_credential" ||
       functionName === "h2r_find_contractor_accrual" ||
       functionName === "p2p_find_requisition" || functionName === "p2p_find_purchase_order" ||
       functionName === "p2p_find_goods_receipt" || functionName === "p2p_find_supplier_invoice" ||
@@ -223,6 +225,7 @@ export async function dispatchMcpV2(
       h2r_find_timesheet: { domain: "H2R", resource: "timesheet", table: "h2r_timesheet" },
       h2r_find_timesheet_import_batch: { domain: "H2R", resource: "timesheet_import_batch", table: "h2r_timesheet_import_batch" },
       h2r_find_timesheet_line: { domain: "H2R", resource: "timesheet_line", table: "h2r_timesheet_line" },
+      h2r_find_credential: { domain: "H2R", resource: "credential", table: "h2r_credential" },
       h2r_find_vendor_rate: { domain: "H2R", resource: "vendor_rate", table: "h2r_vendor_rate" },
       h2r_find_contractor_accrual: { domain: "H2R", resource: "contractor_accrual", table: "h2r_contractor_accrual" },
       p2p_find_supplier: { domain: "P2P", resource: "supplier", table: "p2p_supplier" },
@@ -264,6 +267,8 @@ export async function dispatchMcpV2(
           ? findVendorRateForMcpV2(search.data)
         : functionName === "h2r_find_timesheet_line"
           ? findTimesheetLineForMcpV2(search.data)
+        : functionName === "h2r_find_credential"
+          ? findCredentialForMcpV2(search.data)
         : functionName === "h2r_find_contractor_accrual"
           ? findContractorAccrualForMcpV2(search.data)
         : functionName === "p2p_find_requisition"
