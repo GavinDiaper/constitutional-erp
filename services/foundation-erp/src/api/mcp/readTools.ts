@@ -495,6 +495,21 @@ export function findCredentialForMcpV2(input: { text: string; limit?: number }) 
   })(input);
 }
 
+export function findAuthorityRuleForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_authority_rule");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "authority_rule" ||
+      entry.primaryKey !== "rule_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R authority-rule lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["domain"],
+    searchColumns: ["rule_id", "domain"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "threshold", "required_tier", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findRequisitionForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("p2p_requisition");
   if (!entry || entry.domain !== "p2p" || entry.entity !== "requisition" || entry.primaryKey !== "requisition_id") {
