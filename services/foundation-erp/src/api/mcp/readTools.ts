@@ -300,6 +300,23 @@ export function findQuoteLineForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findSalesOrderForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_sales_order");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "sales_order" ||
+      entry.primaryKey !== "order_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C sales-order lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["state"],
+    searchColumns: ["order_id", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "quote_id", "customer_id", "currency_code",
+      "total_amount", "version", "legal_entity_id", "project_id", "wbs_id",
+      "contract_version_id", "billing_state", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {

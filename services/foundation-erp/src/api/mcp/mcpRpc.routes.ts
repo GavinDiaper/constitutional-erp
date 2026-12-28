@@ -167,6 +167,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find O2C quotes by quote ID or state. Returns minimal candidates; customer, currency, amount, version and timestamps are excluded."
             : tool.name === "o2c_find_quote_line"
             ? "Find O2C quote lines by line ID or SKU. Returns minimal candidates; quote parent, quantity, prices, totals and timestamps are excluded."
+            : tool.name === "o2c_find_sales_order"
+            ? "Find O2C sales orders by order ID or state. Returns minimal candidates; quote, customer, legal entity, project, contract, currency, amount, version and billing details are excluded."
             : tool.name === "r2r_find_legal_entity"
             ? "Find legal entities by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "inv_find_sku"
