@@ -14,7 +14,7 @@ import {
   findAssignmentForMcpV2, findEmployeeAvailabilityForMcpV2, findEmployeeSkillForMcpV2,
   findEmployeeCostRateForMcpV2, findLaborRateCardForMcpV2, findLegalEntityForMcpV2,
   findProjectForMcpV2, findTimesheetForMcpV2, findTimesheetImportBatchForMcpV2,
-  findProjectWbsForMcpV2, findPurchaseOrderForMcpV2, findRequisitionForMcpV2,
+  findProjectWbsForMcpV2, findPurchaseOrderForMcpV2, findGoodsReceiptForMcpV2, findRequisitionForMcpV2,
   findSkuForMcpV2, findVendorRateForMcpV2
 } from "./readTools";
 
@@ -36,7 +36,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_vendor_rate", "p2p_supplier", "p2p_requisition", "p2p_purchase_order", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_vendor_rate", "p2p_supplier", "p2p_requisition", "p2p_purchase_order", "p2p_goods_receipt", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -119,6 +119,7 @@ const reviewedTools = {
   p2p_find_supplier: ["p2p", "Supplier", "find", "read"],
   p2p_find_requisition: ["p2p", "Requisition", "find", "read"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder", "find", "read"],
+  p2p_find_goods_receipt: ["p2p", "GoodsReceipt", "find", "read"],
   o2c_find_customer: ["o2c", "Customer", "find", "read"],
   r2r_find_legal_entity: ["r2r", "LegalEntity", "find", "read"],
   inv_find_sku: ["inv", "Sku", "find", "read"],
@@ -192,7 +193,8 @@ export async function dispatchMcpV2(
       functionName === "h2r_find_employee_availability" || functionName === "h2r_find_employee_cost_rate" ||
       functionName === "h2r_find_labor_rate_card" || functionName === "h2r_find_timesheet" ||
       functionName === "h2r_find_timesheet_import_batch" || functionName === "h2r_find_vendor_rate" ||
-      functionName === "p2p_find_requisition" || functionName === "p2p_find_purchase_order") {
+      functionName === "p2p_find_requisition" || functionName === "p2p_find_purchase_order" ||
+      functionName === "p2p_find_goods_receipt") {
     const search = lookupInputSchema.safeParse(toolInput);
     if (!search.success) throw new HttpError(400, "invalid_input", "Invalid lookup input");
     const target = {
@@ -208,6 +210,7 @@ export async function dispatchMcpV2(
       p2p_find_supplier: { domain: "P2P", resource: "supplier", table: "p2p_supplier" },
       p2p_find_requisition: { domain: "P2P", resource: "requisition", table: "p2p_requisition" },
       p2p_find_purchase_order: { domain: "P2P", resource: "purchase_order", table: "p2p_purchase_order" },
+      p2p_find_goods_receipt: { domain: "P2P", resource: "goods_receipt", table: "p2p_goods_receipt" },
       o2c_find_customer: { domain: "O2C", resource: "customer", table: "o2c_customer" },
       r2r_find_legal_entity: { domain: "R2R", resource: "legal_entity", table: "r2r_legal_entity" },
       inv_find_sku: { domain: "INV", resource: "sku", table: "inv_sku" },
@@ -240,6 +243,8 @@ export async function dispatchMcpV2(
           ? findRequisitionForMcpV2(search.data)
         : functionName === "p2p_find_purchase_order"
           ? findPurchaseOrderForMcpV2(search.data)
+        : functionName === "p2p_find_goods_receipt"
+          ? findGoodsReceiptForMcpV2(search.data)
         : functionName === "r2r_find_legal_entity"
         ? findLegalEntityForMcpV2(search.data)
         : functionName === "inv_find_sku"

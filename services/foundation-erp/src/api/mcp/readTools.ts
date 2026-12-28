@@ -474,6 +474,20 @@ export function findPurchaseOrderForMcpV2(input: { text: string; limit?: number 
   })(input);
 }
 
+export function findGoodsReceiptForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("p2p_goods_receipt");
+  if (!entry || entry.domain !== "p2p" || entry.entity !== "goods_receipt" || entry.primaryKey !== "receipt_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "P2P goods-receipt lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["state"],
+    searchColumns: ["receipt_id", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "po_id", "received_at", "version", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
