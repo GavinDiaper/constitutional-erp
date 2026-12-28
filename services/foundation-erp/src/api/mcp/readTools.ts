@@ -284,6 +284,22 @@ export function findQuoteForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findQuoteLineForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_quote_line");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "quote_line" ||
+      entry.primaryKey !== "quote_line_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C quote-line lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["sku"],
+    searchColumns: ["quote_line_id", "sku"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "quote_id", "quantity", "unit_price",
+      "line_total", "created_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
