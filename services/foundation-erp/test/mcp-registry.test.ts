@@ -92,7 +92,7 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
   assert.deepEqual(reviewed.map((tool) => tool.name).sort(), [
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment",
     "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku",
-    "o2c_find_customer", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "o2c_find_contract", "o2c_find_customer", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "h2r", entity: "assignment" })
     .map((tool) => tool.name).sort(), ["h2r_activate_assignment", "h2r_find_assignment"].sort());
@@ -120,7 +120,10 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
     .map((tool) => tool.name), ["h2r_find_authority_rule"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "p2p" }).map((tool) => tool.name).sort(),
     ["p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual"].sort());
-  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "o2c" }).map((tool) => tool.name), ["o2c_find_customer"]);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "o2c" }).map((tool) => tool.name).sort(),
+    ["o2c_find_contract", "o2c_find_customer"].sort());
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "o2c", entity: "contract" })
+    .map((tool) => tool.name), ["o2c_find_contract"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "r2r" }).map((tool) => tool.name), ["r2r_find_legal_entity"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "inv", entity: "sku" }).map((tool) => tool.name), ["inv_find_sku"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "inv", entity: "organization" })

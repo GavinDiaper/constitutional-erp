@@ -19,7 +19,8 @@ import {
   findSupplierInvoiceTimesheetAccrualForMcpV2,
   findSupplierInvoiceForMcpV2,
   findSkuForMcpV2, findVendorRateForMcpV2, findContractorAccrualForMcpV2,
-  findTimesheetLineForMcpV2, findCredentialForMcpV2, findAuthorityRuleForMcpV2
+  findTimesheetLineForMcpV2, findCredentialForMcpV2, findAuthorityRuleForMcpV2,
+  findContractForMcpV2
 } from "./readTools";
 
 const requestSchema = z.object({
@@ -40,7 +41,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_authority_rule", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_authority_rule", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "o2c_contract", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -134,6 +135,7 @@ const reviewedTools = {
   p2p_find_supplier_invoice_timesheet_accrual: ["p2p", "SupplierInvoiceTimesheetAccrual", "find", "read"],
   p2p_find_ap_payment: ["p2p", "ApPayment", "find", "read"],
   o2c_find_customer: ["o2c", "Customer", "find", "read"],
+  o2c_find_contract: ["o2c", "Contract", "find", "read"],
   r2r_find_legal_entity: ["r2r", "LegalEntity", "find", "read"],
   inv_find_sku: ["inv", "Sku", "find", "read"],
   inv_find_organization: ["inv", "Organization", "find", "read"],
@@ -200,6 +202,7 @@ export async function dispatchMcpV2(
   }
   if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" ||
       functionName === "o2c_find_customer" || functionName === "r2r_find_legal_entity" ||
+      functionName === "o2c_find_contract" ||
       functionName === "inv_find_sku" || functionName === "inv_find_organization" || functionName === "inv_find_bin" ||
       functionName === "proj_find_project" || functionName === "proj_find_wbs_element" ||
       functionName === "h2r_find_assignment" || functionName === "h2r_find_employee_skill" ||
@@ -241,6 +244,7 @@ export async function dispatchMcpV2(
       p2p_find_supplier_invoice_timesheet_accrual: { domain: "P2P", resource: "supplier_invoice_timesheet_accrual", table: "p2p_supplier_invoice_timesheet_accrual" },
       p2p_find_ap_payment: { domain: "P2P", resource: "ap_payment", table: "p2p_ap_payment" },
       o2c_find_customer: { domain: "O2C", resource: "customer", table: "o2c_customer" },
+      o2c_find_contract: { domain: "O2C", resource: "contract", table: "o2c_contract" },
       r2r_find_legal_entity: { domain: "R2R", resource: "legal_entity", table: "r2r_legal_entity" },
       inv_find_sku: { domain: "INV", resource: "sku", table: "inv_sku" },
       inv_find_organization: { domain: "INV", resource: "organization", table: "inv_organization" },
@@ -276,6 +280,8 @@ export async function dispatchMcpV2(
           ? findAuthorityRuleForMcpV2(search.data)
         : functionName === "h2r_find_contractor_accrual"
           ? findContractorAccrualForMcpV2(search.data)
+        : functionName === "o2c_find_contract"
+          ? findContractForMcpV2(search.data)
         : functionName === "p2p_find_requisition"
           ? findRequisitionForMcpV2(search.data)
         : functionName === "p2p_find_purchase_order"
