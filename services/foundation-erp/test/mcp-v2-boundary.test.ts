@@ -870,6 +870,38 @@ test("O2C contract-version lookup exposes only version ID and number", async () 
   }
 });
 
+test("O2C quote lookup exposes only quote ID and state", async () => {
+  const { createCustomer } = await import("../src/domain/o2c/customer/customerService");
+  const customer = createCustomer({
+    customerName: "Quote Lookup Customer",
+    email: "quote-private@example.test"
+  }) as { customer_id: string };
+  const timestamp = new Date().toISOString();
+  const quoteId = `QUOTE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO o2c_quote
+    (quote_id, customer_id, state, currency_code, total_amount, version, created_at, updated_at)
+    VALUES (?, ?, 'Sent', 'GBP', 987654.32, 7, ?, ?)`)
+    .run(quoteId, customer.customer_id, timestamp, timestamp);
+
+  const body = { functionName: "o2c_find_quote", input: { text: quoteId } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-QUOTE")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [
+    { id: quoteId, label: "Sent", score: 1 }
+  ]);
+  assert.equal(result.body.result.resolved, quoteId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-QUOTE", action: "read", domain: "O2C",
+    context: { requesterId: "EMP-QUOTE", resourceType: "quote" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  for (const privateValue of [customer.customer_id, "GBP", "987654.32", "\"version\":7", timestamp]) {
+    assert.equal(serialized.includes(privateValue), false, privateValue);
+  }
+});
+
 test("requisition lookup enforces P2P authority and exposes only requisition IDs", async () => {
   const requisitionId = `REQ-MCP-${randomUUID()}`;
   const timestamp = new Date().toISOString();
@@ -2195,7 +2227,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -2222,6 +2254,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
           : req.body.functionName === "o2c_find_customer" ? "o2c_customer"
           : req.body.functionName === "o2c_find_contract" ? "o2c_contract"
           : req.body.functionName === "o2c_find_contract_version" ? "o2c_contract_version"
+          : req.body.functionName === "o2c_find_quote" ? "o2c_quote"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
               : req.body.functionName === "inv_find_sku" ? "inv_sku"
                 : req.body.functionName === "inv_find_organization" ? "inv_organization"
@@ -2376,7 +2409,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_quote", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -2440,6 +2473,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 50, method: "tools/list" });
   assert.equal(contractVersionCatalog.status, 200);
   assert.deepEqual(contractVersionCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["o2c_find_contract_version"]);
+  const quoteCatalog = await request(meshApp).post(`${endpoint}?domain=o2c&entity=quote`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 51, method: "tools/list" });
+  assert.equal(quoteCatalog.status, 200);
+  assert.deepEqual(quoteCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["o2c_find_quote"]);
   const legalEntityCatalog = await request(meshApp).post(`${endpoint}?domain=r2r&entity=legalentity`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 21, method: "tools/list" });
@@ -2724,6 +2762,7 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       : req.body.params?.name === "o2c_find_customer" ? "o2c_customer"
       : req.body.params?.name === "o2c_find_contract" ? "o2c_contract"
       : req.body.params?.name === "o2c_find_contract_version" ? "o2c_contract_version"
+      : req.body.params?.name === "o2c_find_quote" ? "o2c_quote"
         : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity"
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
             : req.body.params?.name === "inv_find_organization" ? "inv_organization"

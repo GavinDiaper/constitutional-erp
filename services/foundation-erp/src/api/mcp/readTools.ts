@@ -269,6 +269,21 @@ export function findContractVersionForMcpV2(input: { text: string; limit?: numbe
   })(input);
 }
 
+export function findQuoteForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_quote");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "quote" || entry.primaryKey !== "quote_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C quote lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["state"],
+    searchColumns: ["quote_id", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "customer_id", "currency_code", "total_amount",
+      "version", "project_id", "contract_id", "contract_version_id", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
