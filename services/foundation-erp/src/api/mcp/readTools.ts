@@ -519,6 +519,22 @@ export function findApPaymentForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findRequisitionLineForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("p2p_requisition_line");
+  if (!entry || entry.domain !== "p2p" || entry.entity !== "requisition_line" ||
+      entry.primaryKey !== "requisition_line_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "P2P requisition-line lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["description"],
+    searchColumns: ["requisition_line_id", "description"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "requisition_id", "quantity", "unit_price",
+      "line_total", "created_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
