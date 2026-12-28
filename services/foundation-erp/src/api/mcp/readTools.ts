@@ -252,6 +252,23 @@ export function findContractForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findContractVersionForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_contract_version");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "contract_version" ||
+      entry.primaryKey !== "contract_version_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C contract-version lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["version_number"],
+    searchColumns: ["contract_version_id", "version_number"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "contract_id", "status", "contract_value",
+      "currency_code", "effective_from", "effective_until", "sow_snapshot", "approved_by",
+      "approved_at", "created_by", "created_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {

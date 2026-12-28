@@ -161,6 +161,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "o2c_find_contract"
             ? "Find O2C contracts by name, external reference or contract ID. Returns minimal candidates; customer, version, creator and timestamps are excluded."
+            : tool.name === "o2c_find_contract_version"
+            ? "Find O2C contract versions by version ID or number. Returns minimal candidates; contract, status, value, currency, dates, scope and approvals are excluded."
             : tool.name === "r2r_find_legal_entity"
             ? "Find legal entities by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "inv_find_sku"
