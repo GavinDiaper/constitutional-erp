@@ -171,6 +171,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find O2C sales orders by order ID or state. Returns minimal candidates; quote, customer, legal entity, project, contract, currency, amount, version and billing details are excluded."
             : tool.name === "o2c_find_sales_order_line"
             ? "Find O2C sales-order lines by line ID or SKU. Returns minimal candidates; order parent, quantities, prices, totals, tax, project, WBS and contract details are excluded."
+            : tool.name === "o2c_find_invoice"
+            ? "Find O2C invoices by invoice ID or state. Returns minimal candidates; order, amounts, version and timestamps are excluded."
             : tool.name === "r2r_find_legal_entity"
             ? "Find legal entities by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "inv_find_sku"
