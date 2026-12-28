@@ -444,6 +444,23 @@ export function findVendorRateForMcpV2(input: { text: string; limit?: number }) 
   })(input);
 }
 
+export function findContractorAccrualForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_contractor_accrual");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "contractor_accrual" ||
+      entry.primaryKey !== "accrual_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R contractor-accrual lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["status"],
+    searchColumns: ["accrual_id", "status"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "timesheet_line_id", "labor_entry_id", "contractor_id",
+      "vendor_rate_id", "supplier_id", "project_id", "currency", "amount", "gl_journal_id",
+      "supplier_invoice_id", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findRequisitionForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("p2p_requisition");
   if (!entry || entry.domain !== "p2p" || entry.entity !== "requisition" || entry.primaryKey !== "requisition_id") {

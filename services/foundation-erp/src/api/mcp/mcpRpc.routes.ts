@@ -149,6 +149,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find timesheet import batches by ID or status. Returns minimal candidates; filenames, hashes, row data and importer details are excluded."
             : tool.name === "h2r_find_vendor_rate"
             ? "Find vendor rates by vendor name or rate ID. Returns minimal candidates; contractor, role, hourly rate, currency and effective dates are excluded."
+            : tool.name === "h2r_find_contractor_accrual"
+            ? "Find contractor accruals by accrual ID or status. Returns minimal candidates; timesheet, labor, contractor, supplier, project, currency, amount and journal links are excluded."
             : tool.name === "o2c_find_customer"
             ? "Find customers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "r2r_find_legal_entity"
