@@ -119,6 +119,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find suppliers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "p2p_find_requisition"
             ? "Find P2P requisitions by requisition ID. Returns minimal candidates; requester, state and amounts are excluded."
+            : tool.name === "p2p_find_purchase_order"
+            ? "Find P2P purchase orders by PO ID. Returns minimal candidates; requisition, supplier, state and amount are excluded."
             : tool.name === "h2r_find_assignment"
             ? "Find assignments by assignment, employee or position ID. Returns minimal candidates; state and dates are excluded."
             : tool.name === "h2r_find_employee_skill"

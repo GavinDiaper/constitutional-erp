@@ -459,6 +459,21 @@ export function findRequisitionForMcpV2(input: { text: string; limit?: number })
   })(input);
 }
 
+export function findPurchaseOrderForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("p2p_purchase_order");
+  if (!entry || entry.domain !== "p2p" || entry.entity !== "purchase_order" || entry.primaryKey !== "po_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "P2P purchase-order lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["po_id"],
+    searchColumns: ["po_id"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "requisition_id", "supplier_id", "state",
+      "total_amount", "version", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);
