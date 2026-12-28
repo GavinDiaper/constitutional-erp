@@ -488,6 +488,22 @@ export function findGoodsReceiptForMcpV2(input: { text: string; limit?: number }
   })(input);
 }
 
+export function findSupplierInvoiceForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("p2p_supplier_invoice");
+  if (!entry || entry.domain !== "p2p" || entry.entity !== "supplier_invoice" ||
+      entry.primaryKey !== "supplier_invoice_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "P2P supplier-invoice lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["state"],
+    searchColumns: ["supplier_invoice_id", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "po_id", "amount_due", "amount_paid",
+      "version", "created_at", "updated_at"]
+  })(input);
+}
+
 function describeHandler(e: ReadModelEntry) {
   return () => {
     const columns = visibleColumns(e);

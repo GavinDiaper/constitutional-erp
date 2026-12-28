@@ -895,6 +895,38 @@ test("goods-receipt lookup enforces P2P authority and excludes PO and receive de
   }
 });
 
+test("supplier-invoice lookup enforces P2P authority and excludes PO and amounts", async () => {
+  const timestamp = new Date().toISOString();
+  const supplierId = `SUP-INVOICE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO p2p_supplier (supplier_id, supplier_name, status, created_at, updated_at)
+    VALUES (?, 'Private Invoice Supplier', 'Active', ?, ?)`).run(supplierId, timestamp, timestamp);
+  const poId = `PO-INVOICE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO p2p_purchase_order
+    (po_id, requisition_id, supplier_id, state, total_amount, created_at, updated_at)
+    VALUES (?, NULL, ?, 'Approved', 666666.66, ?, ?)`)
+    .run(poId, supplierId, timestamp, timestamp);
+  const invoiceId = `INV-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO p2p_supplier_invoice
+    (supplier_invoice_id, po_id, state, amount_due, amount_paid, created_at, updated_at)
+    VALUES (?, ?, 'Submitted', 777777.77, 123.45, ?, ?)`)
+    .run(invoiceId, poId, timestamp, timestamp);
+  const body = { functionName: "p2p_find_supplier_invoice", input: { text: invoiceId } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-SUPPLIER-INVOICE")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: invoiceId, label: "Submitted", score: 1 }]);
+  assert.equal(result.body.result.resolved, invoiceId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-SUPPLIER-INVOICE", action: "read", domain: "P2P",
+    context: { requesterId: "EMP-SUPPLIER-INVOICE", resourceType: "supplier_invoice" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  for (const privateValue of [poId, "666666.66", "777777.77", "123.45", "Private Invoice Supplier"]) {
+    assert.equal(serialized.includes(privateValue), false, privateValue);
+  }
+});
+
 test("supplier lookup fails closed on identity and P2P authority failures", async () => {
   const body = { functionName: "p2p_find_supplier", input: { text: "MCP Lookup Supplier" } };
   assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
@@ -1742,7 +1774,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_purchase_order", "p2p_find_goods_receipt", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_purchase_order", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -1757,6 +1789,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
         : req.body.functionName === "p2p_find_requisition" ? "p2p_requisition"
         : req.body.functionName === "p2p_find_purchase_order" ? "p2p_purchase_order"
         : req.body.functionName === "p2p_find_goods_receipt" ? "p2p_goods_receipt"
+        : req.body.functionName === "p2p_find_supplier_invoice" ? "p2p_supplier_invoice"
           : req.body.functionName === "o2c_find_customer" ? "o2c_customer"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
               : req.body.functionName === "inv_find_sku" ? "inv_sku"
@@ -1912,7 +1945,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku",             "o2c_find_customer", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_requisition", "p2p_find_supplier", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku",                 "o2c_find_customer", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_requisition", "p2p_find_supplier", "p2p_find_supplier_invoice", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -1935,6 +1968,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 38, method: "tools/list" });
   assert.equal(goodsReceiptCatalog.status, 200);
   assert.deepEqual(goodsReceiptCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["p2p_find_goods_receipt"]);
+  const supplierInvoiceCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier_invoice`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 40, method: "tools/list" });
+  assert.equal(supplierInvoiceCatalog.status, 200);
+  assert.deepEqual(supplierInvoiceCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["p2p_find_supplier_invoice"]);
   const customerCatalog = await request(meshApp).post(`${endpoint}?domain=o2c&entity=customer`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 18, method: "tools/list" });
@@ -2004,6 +2042,10 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     params: { name: "p2p_find_goods_receipt", arguments: { text: "GR" } } });
   assert.equal(goodsReceiptLookup.status, 200, JSON.stringify(goodsReceiptLookup.body));
   assert.equal(goodsReceiptLookup.body.result.structuredContent.table, "p2p_goods_receipt");
+  const supplierInvoiceLookup = await post({ jsonrpc: "2.0", id: 41, method: "tools/call",
+    params: { name: "p2p_find_supplier_invoice", arguments: { text: "Submitted" } } });
+  assert.equal(supplierInvoiceLookup.status, 200, JSON.stringify(supplierInvoiceLookup.body));
+  assert.equal(supplierInvoiceLookup.body.result.structuredContent.table, "p2p_supplier_invoice");
   const customerLookup = await post({ jsonrpc: "2.0", id: 19, method: "tools/call",
     params: { name: "o2c_find_customer", arguments: { text: "MCP Lookup Customer", limit: 1 } } });
   assert.equal(customerLookup.status, 200, JSON.stringify(customerLookup.body));
@@ -2197,6 +2239,7 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       : req.body.params?.name === "p2p_find_requisition" ? "p2p_requisition"
       : req.body.params?.name === "p2p_find_purchase_order" ? "p2p_purchase_order"
       : req.body.params?.name === "p2p_find_goods_receipt" ? "p2p_goods_receipt"
+      : req.body.params?.name === "p2p_find_supplier_invoice" ? "p2p_supplier_invoice"
       : req.body.params?.name === "o2c_find_customer" ? "o2c_customer"
         : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity"
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
@@ -2246,6 +2289,10 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       params: { name: "p2p_find_goods_receipt", arguments: { text: "GR" } } });
     assert.equal(goodsReceiptCall.status, 502);
     assert.equal(JSON.stringify(goodsReceiptCall.body).includes("private@example.test"), false);
+    const supplierInvoiceCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 14, method: "tools/call",
+      params: { name: "p2p_find_supplier_invoice", arguments: { text: "Alice" } } });
+    assert.equal(supplierInvoiceCall.status, 502);
+    assert.equal(JSON.stringify(supplierInvoiceCall.body).includes("private@example.test"), false);
     const customerCall = await post("/mesh/mcp-v2/rpc", { jsonrpc: "2.0", id: 4, method: "tools/call",
       params: { name: "o2c_find_customer", arguments: { text: "Alice" } } });
     assert.equal(customerCall.status, 502);
