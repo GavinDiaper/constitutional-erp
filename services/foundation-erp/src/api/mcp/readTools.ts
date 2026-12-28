@@ -461,6 +461,24 @@ export function findContractorAccrualForMcpV2(input: { text: string; limit?: num
   })(input);
 }
 
+export function findTimesheetLineForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("h2r_timesheet_line");
+  if (!entry || entry.domain !== "h2r" || entry.entity !== "timesheet_line" ||
+      entry.primaryKey !== "timesheet_line_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "H2R timesheet-line lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["work_date"],
+    searchColumns: ["timesheet_line_id", "work_date"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "timesheet_id", "line_number", "project_id", "task_id",
+      "cost_element_id", "hours", "quantity_uom", "labor_rate_from", "hourly_rate", "line_cost",
+      "description", "created_by", "created_at", "version", "updated_at", "resource_id",
+      "resource_type", "vendor_rate_id", "project_labor_entry_id", "project_posted_at"]
+  })(input);
+}
+
 export function findRequisitionForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("p2p_requisition");
   if (!entry || entry.domain !== "p2p" || entry.entity !== "requisition" || entry.primaryKey !== "requisition_id") {

@@ -1700,6 +1700,104 @@ test("timesheet lookup enforces H2R authority and excludes employee, period, cos
   }
 });
 
+test("H2R timesheet-line lookup exposes only line ID and work date", async () => {
+  const timestamp = new Date().toISOString();
+  db.prepare(`DROP TABLE IF EXISTS h2r_timesheet_line`).run();
+  db.prepare(`DROP TABLE IF EXISTS h2r_timesheet`).run();
+  db.prepare(`CREATE TABLE h2r_timesheet (
+    timesheet_id TEXT PRIMARY KEY,
+    organization_id TEXT,
+    employee_id TEXT,
+    timesheet_period_start TEXT,
+    timesheet_period_end TEXT,
+    timesheet_period_year INTEGER,
+    timesheet_period_month INTEGER,
+    total_hours REAL,
+    total_cost REAL,
+    status TEXT,
+    approval_status TEXT,
+    created_by TEXT,
+    created_at TEXT,
+    updated_at TEXT
+  )`).run();
+  db.prepare(`CREATE TABLE h2r_timesheet_line (
+    timesheet_line_id TEXT PRIMARY KEY,
+    timesheet_id TEXT,
+    line_number INTEGER,
+    project_id TEXT,
+    task_id TEXT,
+    cost_element_id TEXT,
+    work_date TEXT,
+    hours REAL,
+    quantity_uom TEXT,
+    labor_rate_from TEXT,
+    hourly_rate REAL,
+    line_cost REAL,
+    description TEXT,
+    created_by TEXT,
+    created_at TEXT,
+    updated_at TEXT
+  )`).run();
+  let organization = db.prepare("SELECT organization_id FROM inv_organization LIMIT 1").get() as { organization_id: string } | undefined;
+  if (!organization) {
+    const organizationId = `IORG-MCP-${randomUUID()}`;
+    db.prepare(`INSERT INTO inv_organization
+      (organization_id, name, inventory_asset_account_code, cogs_account_code, created_at, updated_at)
+      VALUES (?, 'MCP Test Organization', 'SYS-ASSET', 'SYS-COGS', ?, ?)`)
+      .run(organizationId, timestamp, timestamp);
+    organization = { organization_id: organizationId };
+  }
+  let costElement = db.prepare("SELECT cost_element_id FROM r2r_cost_element LIMIT 1").get() as { cost_element_id: string } | undefined;
+  if (!costElement) {
+    const accountId = `ACC-MCP-${randomUUID()}`;
+    db.prepare(`INSERT INTO r2r_account
+      (account_id, account_code, account_name, account_type, created_at, updated_at)
+      VALUES (?, 'MCP-LABOR', 'MCP Labor', 'Expense', ?, ?)`)
+      .run(accountId, timestamp, timestamp);
+    const costElementId = `CE-MCP-${randomUUID()}`;
+    db.prepare(`INSERT INTO r2r_cost_element
+      (cost_element_id, organization_id, cost_element_name, cost_element_type, cost_category,
+       gl_account_id, allocation_method, is_active, created_by, created_at, updated_at)
+      VALUES (?, ?, 'MCP Labor', 'Labor', 'Standard', ?, 'Direct', 1,
+       'EMP-TIMESHEET-LINE', ?, ?)`)
+      .run(costElementId, organization.organization_id, accountId, timestamp, timestamp);
+    costElement = { cost_element_id: costElementId };
+  }
+  const timesheetId = `TIMESHEET-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO h2r_timesheet
+    (timesheet_id, organization_id, employee_id, timesheet_period_start, timesheet_period_end,
+     timesheet_period_year, timesheet_period_month, total_hours, total_cost, status,
+     approval_status, created_by, created_at, updated_at)
+    VALUES (?, ?, ?, '2026-01-01', '2026-01-07', 2026, 1, 0, 0, 'Draft',
+     'Pending', 'EMP-TIMESHEET-LINE', ?, ?)`)
+    .run(timesheetId, organization.organization_id, employeeId, timestamp, timestamp);
+  const lineId = `TIMESHEET-LINE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO h2r_timesheet_line
+    (timesheet_line_id, timesheet_id, line_number, project_id, task_id, cost_element_id,
+     work_date, hours, labor_rate_from, hourly_rate, line_cost, description,
+     created_by, created_at, updated_at)
+    VALUES (?, ?, 7, 'PRIVATE-PROJECT', 'PRIVATE-TASK', ?, '2026-01-07', 8.25,
+     'LookupCard', 987.65, 8152.16, 'PRIVATE-DESCRIPTION', 'PRIVATE-CREATOR', ?, ?)`)
+    .run(lineId, timesheetId, costElement.cost_element_id, timestamp, timestamp);
+
+  const body = { functionName: "h2r_find_timesheet_line", input: { text: lineId } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-TIMESHEET-LINE")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [{ id: lineId, label: "2026-01-07", score: 1 }]);
+  assert.equal(result.body.result.resolved, lineId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-TIMESHEET-LINE", action: "read", domain: "H2R",
+    context: { requesterId: "EMP-TIMESHEET-LINE", resourceType: "timesheet_line" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  for (const privateValue of [timesheetId, "PRIVATE-PROJECT", "PRIVATE-TASK", "8.25", "987.65",
+    "8152.16", "PRIVATE-DESCRIPTION", "PRIVATE-CREATOR", "LookupCard"]) {
+    assert.equal(serialized.includes(privateValue), false, privateValue);
+  }
+});
+
 test("timesheet import-batch lookup enforces H2R authority and excludes import details", async () => {
   const timestamp = new Date().toISOString();
   const organization = db.prepare("SELECT organization_id FROM inv_organization LIMIT 1").get() as
@@ -1968,7 +2066,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -1978,6 +2076,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
         : req.body.functionName === "h2r_find_labor_rate_card" ? "h2r_labor_rate_card"
         : req.body.functionName === "h2r_find_timesheet" ? "h2r_timesheet"
         : req.body.functionName === "h2r_find_timesheet_import_batch" ? "h2r_timesheet_import_batch"
+        : req.body.functionName === "h2r_find_timesheet_line" ? "h2r_timesheet_line"
         : req.body.functionName === "h2r_find_vendor_rate" ? "h2r_vendor_rate"
         : req.body.functionName === "h2r_find_contractor_accrual" ? "h2r_contractor_accrual"
         : req.body.functionName === "p2p_find_supplier" ? "p2p_supplier"
@@ -2144,7 +2243,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_contractor_accrual", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_contractor_accrual", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_customer", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
