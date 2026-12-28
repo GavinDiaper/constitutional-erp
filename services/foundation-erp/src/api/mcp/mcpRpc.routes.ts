@@ -131,6 +131,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find P2P requisition lines by line ID or description. Returns minimal candidates; requisition, quantity, prices and totals are excluded."
             : tool.name === "p2p_find_purchase_order_line"
             ? "Find P2P purchase-order lines by line ID or description. Returns minimal candidates; PO, quantity, prices and totals are excluded."
+            : tool.name === "p2p_find_supplier_invoice_timesheet_accrual"
+            ? "Find P2P supplier-invoice timesheet-accrual matches by invoice or accrual ID. Returns only accrual IDs; matched amounts are excluded."
             : tool.name === "h2r_find_assignment"
             ? "Find assignments by assignment, employee or position ID. Returns minimal candidates; state and dates are excluded."
             : tool.name === "h2r_find_employee_skill"

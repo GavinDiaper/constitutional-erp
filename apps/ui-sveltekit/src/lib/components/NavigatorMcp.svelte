@@ -5,7 +5,7 @@
 
 	const client = new McpRpcClient();
 	let tools: McpTool[] = [];
-	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'h2r_find_assignment' | 'h2r_find_employee_skill' | 'h2r_find_employee_availability' | 'h2r_find_employee_cost_rate' | 'h2r_find_labor_rate_card' | 'h2r_find_timesheet' | 'h2r_find_timesheet_import_batch' | 'h2r_find_vendor_rate' | 'p2p_find_supplier' | 'p2p_find_requisition' | 'p2p_find_requisition_line' | 'p2p_find_purchase_order' | 'p2p_find_purchase_order_line' | 'p2p_find_goods_receipt' | 'p2p_find_supplier_invoice' | 'p2p_find_ap_payment' | 'o2c_find_customer' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' | 'proj_find_wbs_element' = 'h2r_find_employee';
+	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'h2r_find_assignment' | 'h2r_find_employee_skill' | 'h2r_find_employee_availability' | 'h2r_find_employee_cost_rate' | 'h2r_find_labor_rate_card' | 'h2r_find_timesheet' | 'h2r_find_timesheet_import_batch' | 'h2r_find_vendor_rate' | 'p2p_find_supplier' | 'p2p_find_requisition' | 'p2p_find_requisition_line' | 'p2p_find_purchase_order' | 'p2p_find_purchase_order_line' | 'p2p_find_goods_receipt' | 'p2p_find_supplier_invoice' | 'p2p_find_supplier_invoice_timesheet_accrual' | 'p2p_find_ap_payment' | 'o2c_find_customer' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' | 'proj_find_wbs_element' = 'h2r_find_employee';
 	let lookupText = '';
 	let assignmentId = '';
 	let preview: Record<string, unknown> | null = null;
@@ -114,6 +114,7 @@
 				<option value="p2p_find_purchase_order_line">Purchase order line</option>
 				<option value="p2p_find_goods_receipt">Goods receipt</option>
 				<option value="p2p_find_supplier_invoice">Supplier invoice</option>
+				<option value="p2p_find_supplier_invoice_timesheet_accrual">Invoice-timesheet accrual match</option>
 				<option value="p2p_find_ap_payment">AP payment</option>
 				<option value="o2c_find_customer">Customer</option>
 				<option value="r2r_find_legal_entity">Legal entity</option>

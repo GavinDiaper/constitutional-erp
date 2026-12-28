@@ -67,7 +67,7 @@ const nextStepsResultSchema = z.object({
       : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
 });
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_vendor_rate", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_ap_payment", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_vendor_rate", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -96,6 +96,7 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       invocation.functionName === "p2p_find_supplier_invoice" ||
       invocation.functionName === "p2p_find_ap_payment" ||
       invocation.functionName === "p2p_find_requisition_line" ||
+      invocation.functionName === "p2p_find_supplier_invoice_timesheet_accrual" ||
       invocation.functionName === "p2p_find_purchase_order_line" ||
       invocation.functionName === "o2c_find_customer" || invocation.functionName === "r2r_find_legal_entity" ||
       invocation.functionName === "inv_find_sku" || invocation.functionName === "inv_find_organization" ||
@@ -125,6 +126,7 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       p2p_find_purchase_order: "p2p_purchase_order",
       p2p_find_goods_receipt: "p2p_goods_receipt",
       p2p_find_supplier_invoice: "p2p_supplier_invoice",
+      p2p_find_supplier_invoice_timesheet_accrual: "p2p_supplier_invoice_timesheet_accrual",
       p2p_find_ap_payment: "p2p_ap_payment",
       p2p_find_requisition_line: "p2p_requisition_line",
       p2p_find_purchase_order_line: "p2p_purchase_order_line",
@@ -240,6 +242,7 @@ const rpcToolDomains = {
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],
   p2p_find_goods_receipt: ["p2p", "GoodsReceipt"],
   p2p_find_supplier_invoice: ["p2p", "SupplierInvoice"],
+  p2p_find_supplier_invoice_timesheet_accrual: ["p2p", "SupplierInvoiceTimesheetAccrual"],
   p2p_find_ap_payment: ["p2p", "ApPayment"],
   p2p_find_requisition_line: ["p2p", "RequisitionLine"],
   p2p_find_purchase_order_line: ["p2p", "PurchaseOrderLine"],
@@ -273,9 +276,9 @@ function validateRpcResponse(
   } else if (request.method === "tools/list") {
     const catalog = z.object({
       tools: z.array(z.object({
-        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_ap_payment", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_vendor_rate", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
         description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
-      }).strict()).max(28)
+      }).strict()).max(29)
     }).strict().safeParse(parsed.data.result);
     if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
         catalog.data.tools.some((tool) => {
