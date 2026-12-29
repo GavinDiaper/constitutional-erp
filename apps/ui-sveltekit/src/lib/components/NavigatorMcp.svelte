@@ -5,7 +5,7 @@
 
 	const client = new McpRpcClient();
 	let tools: McpTool[] = [];
-	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'h2r_find_assignment' | 'h2r_find_employee_skill' | 'h2r_find_employee_availability' | 'h2r_find_employee_cost_rate' | 'h2r_find_labor_rate_card' | 'h2r_find_timesheet' | 'h2r_find_timesheet_import_batch' | 'h2r_find_timesheet_line' | 'h2r_find_credential' | 'h2r_find_authority_rule' | 'h2r_find_vendor_rate' | 'h2r_find_contractor_accrual' | 'p2p_find_supplier' | 'p2p_find_requisition' | 'p2p_find_requisition_line' | 'p2p_find_purchase_order' | 'p2p_find_purchase_order_line' | 'p2p_find_goods_receipt' | 'p2p_find_supplier_invoice' | 'p2p_find_supplier_invoice_timesheet_accrual' | 'p2p_find_ap_payment' | 'o2c_find_customer' | 'o2c_find_contract' | 'o2c_find_contract_version' | 'o2c_find_quote' | 'o2c_find_quote_line' | 'o2c_find_sales_order' | 'o2c_find_sales_order_line' | 'o2c_find_invoice' | 'o2c_find_invoice_line' | 'o2c_find_payment' | 'o2c_find_shipment' | 'r2r_find_account_segment_value' | 'r2r_find_coa_combination_rule' | 'r2r_find_coa_combination_rule_condition' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' | 'proj_find_wbs_element' = 'h2r_find_employee';
+	let lookupKind: 'h2r_find_employee' | 'h2r_find_position' | 'h2r_find_assignment' | 'h2r_find_employee_skill' | 'h2r_find_employee_availability' | 'h2r_find_employee_cost_rate' | 'h2r_find_labor_rate_card' | 'h2r_find_timesheet' | 'h2r_find_timesheet_import_batch' | 'h2r_find_timesheet_line' | 'h2r_find_credential' | 'h2r_find_authority_rule' | 'h2r_find_vendor_rate' | 'h2r_find_contractor_accrual' | 'p2p_find_supplier' | 'p2p_find_requisition' | 'p2p_find_requisition_line' | 'p2p_find_purchase_order' | 'p2p_find_purchase_order_line' | 'p2p_find_goods_receipt' | 'p2p_find_supplier_invoice' | 'p2p_find_supplier_invoice_timesheet_accrual' | 'p2p_find_ap_payment' | 'o2c_find_customer' | 'o2c_find_contract' | 'o2c_find_contract_version' | 'o2c_find_quote' | 'o2c_find_quote_line' | 'o2c_find_sales_order' | 'o2c_find_sales_order_line' | 'o2c_find_invoice' | 'o2c_find_invoice_line' | 'o2c_find_payment' | 'o2c_find_shipment' | 'r2r_find_account_segment_value' | 'r2r_find_coa_combination_rule' | 'r2r_find_coa_combination_rule_condition' | 'r2r_find_coa_segment_definition' | 'r2r_find_legal_entity' | 'inv_find_sku' | 'inv_find_organization' | 'inv_find_bin' | 'proj_find_project' | 'proj_find_wbs_element' = 'h2r_find_employee';
 	let lookupText = '';
 	let assignmentId = '';
 	let preview: Record<string, unknown> | null = null;
@@ -134,6 +134,7 @@
 				<option value="r2r_find_account_segment_value">Account segment value</option>
 				<option value="r2r_find_coa_combination_rule">COA combination rule</option>
 				<option value="r2r_find_coa_combination_rule_condition">COA rule condition</option>
+				<option value="r2r_find_coa_segment_definition">COA segment definition</option>
 				<option value="r2r_find_legal_entity">Legal entity</option>
 				<option value="inv_find_sku">Inventory SKU</option>
 				<option value="inv_find_organization">Inventory organization</option>

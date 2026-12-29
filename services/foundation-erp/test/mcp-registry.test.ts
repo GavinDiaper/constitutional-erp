@@ -92,7 +92,7 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
   assert.deepEqual(reviewed.map((tool) => tool.name).sort(), [
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment",
     "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku",
-    "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_legal_entity"
+    "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
   ]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "h2r", entity: "assignment" })
     .map((tool) => tool.name).sort(), ["h2r_activate_assignment", "h2r_find_assignment"].sort());
@@ -143,13 +143,15 @@ test("MCP v2 discovery and dispatch share a fail-closed reviewed catalog", async
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "o2c", entity: "shipment" })
     .map((tool) => tool.name), ["o2c_find_shipment"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "r2r" }).map((tool) => tool.name).sort(),
-    ["r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_legal_entity"].sort());
+    ["r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"].sort());
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "r2r", entity: "account_segment_value" })
     .map((tool) => tool.name), ["r2r_find_account_segment_value"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "r2r", entity: "coa_combination_rule" })
     .map((tool) => tool.name), ["r2r_find_coa_combination_rule"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "r2r", entity: "coa_combination_rule_condition" })
     .map((tool) => tool.name), ["r2r_find_coa_combination_rule_condition"]);
+  assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "r2r", entity: "coa_segment_definition" })
+    .map((tool) => tool.name), ["r2r_find_coa_segment_definition"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "inv", entity: "sku" }).map((tool) => tool.name), ["inv_find_sku"]);
   assert.deepEqual(listReviewedMcpV2Tools(mcpRegistry, { domain: "inv", entity: "organization" })
     .map((tool) => tool.name), ["inv_find_organization"]);
