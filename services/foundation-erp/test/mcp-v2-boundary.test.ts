@@ -1045,6 +1045,51 @@ test("O2C invoice lookup exposes only invoice ID and state", async () => {
   }
 });
 
+test("O2C invoice-line lookup exposes only line ID and SKU", async () => {
+  const { createCustomer } = await import("../src/domain/o2c/customer/customerService");
+  const customer = createCustomer({
+    customerName: "Invoice Line Lookup Customer",
+    email: "invoice-line-private@example.test"
+  }) as { customer_id: string };
+  const timestamp = new Date().toISOString();
+  const orderId = `INVOICE-LINE-PARENT-${randomUUID()}`;
+  db.prepare(`INSERT INTO o2c_sales_order
+    (order_id, quote_id, customer_id, state, currency_code, total_amount, version, created_at, updated_at)
+    VALUES (?, NULL, ?, 'Confirmed', 'GBP', 987654.32, 7, ?, ?)`)
+    .run(orderId, customer.customer_id, timestamp, timestamp);
+  const invoiceId = `INVOICE-LINE-INVOICE-${randomUUID()}`;
+  db.prepare(`INSERT INTO o2c_invoice
+    (invoice_id, order_id, state, amount_due, amount_paid, version, created_at, updated_at)
+    VALUES (?, ?, 'Issued', 987654.32, 0, 7, ?, ?)`)
+    .run(invoiceId, orderId, timestamp, timestamp);
+  const lineId = `INVOICE-LINE-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO o2c_invoice_line
+    (invoice_line_id, invoice_id, order_line_id, sku, quantity, unit_price, line_total,
+     tax_code_id, tax_applicability, tax_rate_percent, tax_amount, line_payable, created_at)
+    VALUES (?, ?, NULL, 'PRIVATE-INVOICE-SKU', 37.5, 987.65, 37036.875,
+     'PRIVATE-TAX-CODE', 'Taxable', 20, 7407.375, 44444.25, ?)`)
+    .run(lineId, invoiceId, timestamp);
+
+  const body = { functionName: "o2c_find_invoice_line", input: { text: lineId } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-INVOICE-LINE")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [
+    { id: lineId, label: "PRIVATE-INVOICE-SKU", score: 1 }
+  ]);
+  assert.equal(result.body.result.resolved, lineId);
+  assert.deepEqual(checked, [{
+    actorId: "EMP-INVOICE-LINE", action: "read", domain: "O2C",
+    context: { requesterId: "EMP-INVOICE-LINE", resourceType: "invoice_line" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  for (const privateValue of [invoiceId, "37.5", "987.65", "37036.875", "PRIVATE-TAX-CODE",
+    "Taxable", "20", "7407.375", "44444.25", timestamp]) {
+    assert.equal(serialized.includes(privateValue), false, privateValue);
+  }
+});
+
 test("requisition lookup enforces P2P authority and exposes only requisition IDs", async () => {
   const requisitionId = `REQ-MCP-${randomUUID()}`;
   const timestamp = new Date().toISOString();
@@ -2370,7 +2415,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_invoice", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_invoice", "o2c_find_invoice_line", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -2402,6 +2447,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
           : req.body.functionName === "o2c_find_sales_order" ? "o2c_sales_order"
           : req.body.functionName === "o2c_find_sales_order_line" ? "o2c_sales_order_line"
           : req.body.functionName === "o2c_find_invoice" ? "o2c_invoice"
+          : req.body.functionName === "o2c_find_invoice_line" ? "o2c_invoice_line"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
               : req.body.functionName === "inv_find_sku" ? "inv_sku"
                 : req.body.functionName === "inv_find_organization" ? "inv_organization"
@@ -2556,7 +2602,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -2645,6 +2691,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 55, method: "tools/list" });
   assert.equal(invoiceCatalog.status, 200);
   assert.deepEqual(invoiceCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["o2c_find_invoice"]);
+  const invoiceLineCatalog = await request(meshApp).post(`${endpoint}?domain=o2c&entity=invoice_line`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 56, method: "tools/list" });
+  assert.equal(invoiceLineCatalog.status, 200);
+  assert.deepEqual(invoiceLineCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["o2c_find_invoice_line"]);
   const legalEntityCatalog = await request(meshApp).post(`${endpoint}?domain=r2r&entity=legalentity`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 21, method: "tools/list" });
@@ -2934,6 +2985,7 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       : req.body.params?.name === "o2c_find_sales_order" ? "o2c_sales_order"
       : req.body.params?.name === "o2c_find_sales_order_line" ? "o2c_sales_order_line"
       : req.body.params?.name === "o2c_find_invoice" ? "o2c_invoice"
+      : req.body.params?.name === "o2c_find_invoice_line" ? "o2c_invoice_line"
         : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity"
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
             : req.body.params?.name === "inv_find_organization" ? "inv_organization"

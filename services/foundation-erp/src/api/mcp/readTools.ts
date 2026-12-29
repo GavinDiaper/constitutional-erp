@@ -351,6 +351,23 @@ export function findInvoiceForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findInvoiceLineForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_invoice_line");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "invoice_line" ||
+      entry.primaryKey !== "invoice_line_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C invoice-line lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["sku"],
+    searchColumns: ["invoice_line_id", "sku"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "invoice_id", "order_line_id", "quantity",
+      "unit_price", "line_total", "tax_code_id", "tax_applicability", "tax_rate_percent",
+      "tax_amount", "line_payable", "created_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
