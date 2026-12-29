@@ -1,6 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Router, type Request } from "express";
 import { z } from "zod";
+import { approvalReadInputSchema, getApprovalRead } from "./approvalReads";
+import { getRequisitionForMcp, requisitionReadInputSchema } from "./requisitionRead";
 import type { AppConfig } from "../../config/env";
 import type { EventActor } from "../../events/eventStore";
 import { HttpError } from "../../utils/errors";
@@ -130,6 +132,7 @@ const reviewedTools = {
   h2r_find_vendor_rate: ["h2r", "VendorRate", "find", "read"],
   h2r_find_contractor_accrual: ["h2r", "ContractorAccrual", "find", "read"],
   p2p_find_supplier: ["p2p", "Supplier", "find", "read"],
+  p2p_get_requisition: ["p2p", "Requisition", "get", "read"],
   p2p_find_requisition: ["p2p", "Requisition", "find", "read"],
   p2p_find_requisition_line: ["p2p", "RequisitionLine", "find", "read"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder", "find", "read"],
@@ -160,6 +163,8 @@ const reviewedTools = {
   proj_find_project: ["proj", "Project", "find", "read"],
   proj_find_wbs_element: ["proj", "WbsElement", "find", "read"],
   erp_get_my_work: ["sys", "Approval", "get", "read"],
+  erp_get_approval: ["sys", "Approval", "get", "read"],
+  erp_get_approval_status: ["sys", "Approval", "get", "read"],
   erp_get_next_steps: ["sys", "NextSteps", "get", "read"]
 } as const;
 
@@ -216,6 +221,20 @@ export async function dispatchMcpV2(
     if (!parameters.success) throw new HttpError(400, "invalid_input", "Invalid my-work input");
     const result = await getMyWork(config, actorId, parameters.data, navigatorAssertion.timestamp, navigatorAssertion.signature);
     return { functionName, result };
+  }
+  if (functionName === "erp_get_approval" || functionName === "erp_get_approval_status") {
+    const parameters = approvalReadInputSchema.safeParse(toolInput);
+    if (!parameters.success) throw new HttpError(400, "invalid_input", "Invalid approval request");
+    const result = await getApprovalRead(config, actorId, parameters.data,
+      functionName === "erp_get_approval" ? "detail" : "status",
+      navigatorAssertion.timestamp, navigatorAssertion.signature);
+    return { functionName, result };
+  }
+  if (functionName === "p2p_get_requisition") {
+    const parameters = requisitionReadInputSchema.safeParse(toolInput);
+    if (!parameters.success) throw new HttpError(400, "invalid_input", "A requisition ID is required");
+    await requireReadAccess(config, actorId, "P2P", "requisition");
+    return { functionName, result: getRequisitionForMcp(parameters.data.id) };
   }
   if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" ||
       functionName === "o2c_find_customer" || functionName === "r2r_find_legal_entity" ||

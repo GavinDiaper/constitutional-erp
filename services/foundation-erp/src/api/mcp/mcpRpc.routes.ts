@@ -114,8 +114,15 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["assignmentId"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_get_requisition" ? {
+            type: "object",
+            properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
+            required: ["id"],
+            additionalProperties: false
           } : tool.inputSchema;
-          const description = tool.name === "p2p_find_supplier"
+          const description = tool.name === "p2p_get_requisition"
+            ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
+            : tool.name === "p2p_find_supplier"
             ? "Find suppliers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "p2p_find_requisition"
             ? "Find P2P requisitions by requisition ID. Returns minimal candidates; requester, state and amounts are excluded."

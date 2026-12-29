@@ -525,6 +525,103 @@ test("my-work tool returns only assigned eligible pending approvals with bounded
   }
 });
 
+test("MCP approval reads preserve requester and approver boundaries through REST and RPC", async () => {
+  const { McpApprovalStore } = await import("../../navigator-ai/src/domain/stores/mcpApprovalStore");
+  const store = new McpApprovalStore(navigatorDb);
+  const id = store.create({
+    proposal: {
+      toolName: "h2r_activate_assignment", input: { assignmentId }, requesterId: "EMP-REQUESTER",
+      domain: "H2R", entityType: "Assignment", entityId: assignmentId, riskLevel: "Medium",
+      contractVersion: "1", context: {}, decisionSnapshot: {}
+    },
+    idempotencyKey: "approval-read-test", requiredTier: 3, reasons: ["approval needed"], approvers: ["EMP-APPROVER"]
+  }).approvalRequestId;
+  const invoke = (actor: string, functionName: string, approvalRequestId = id) =>
+    request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token(actor)}`).send({ functionName, input: { approvalRequestId } });
+  const call = (actor: string, name: string) => request(meshApp).post("/mesh/mcp-v2/rpc")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(actor)}`)
+    .set("MCP-Protocol-Version", "2025-06-18")
+    .send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { approvalRequestId: id } } });
+  try {
+    const detail = await invoke("EMP-APPROVER", "erp_get_approval");
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.result.proposal.input.assignmentId, assignmentId);
+    assert.equal(detail.headers["cache-control"], "no-store");
+    assert.equal((await invoke("EMP-REQUESTER", "erp_get_approval")).status, 404);
+    assert.equal((await invoke("EMP-APPROVER", "erp_get_approval_status")).status, 404);
+    assert.equal((await invoke("EMP-REQUESTER", "erp_get_approval_status")).body.result.executionStatus, "NOT_SCHEDULED");
+    assert.equal((await invoke("EMP-REQUESTER", "erp_get_approval_status", "invalid")).status, 400);
+    const rpc = await call("EMP-APPROVER", "erp_get_approval");
+    assert.equal(rpc.status, 200, JSON.stringify(rpc.body));
+    assert.equal(rpc.body.result.structuredContent.approvalRequestId, id);
+    const rpcStatus = await call("EMP-REQUESTER", "erp_get_approval_status");
+    assert.equal(rpcStatus.body.result.structuredContent.status, "PENDING");
+    const denied = await call("EMP-REQUESTER", "erp_get_approval");
+    assert.equal(denied.body.result.isError, true);
+    assert.equal(JSON.parse(denied.body.result.content[0].text).status, 404);
+    const body = { functionName: "erp_get_approval", input: { approvalRequestId: id } };
+    const time = String(Date.now());
+    const signed = (actor: string, target: string, approvalId: string) => ({
+      "x-mcp-navigator-assertion-time": time,
+      "x-mcp-navigator-assertion-signature": createHmac("sha256", approvalSecret)
+        .update(JSON.stringify(["navigator-mcp-approval-read-v1", time, actor, target, approvalId])).digest("hex")
+    });
+    const direct = (delegation: Record<string, string>) => request(foundationApp).post("/api/v1/mcp/v2/invoke")
+      .set(headers(body, "EMP-APPROVER")).set(delegation).send(body);
+    assert.equal((await direct(signed("EMP-APPROVER", "detail", id))).status, 200);
+    assert.equal((await direct(signed("EMP-REQUESTER", "detail", id))).status, 401);
+    assert.equal((await direct(signed("EMP-APPROVER", "status", id))).status, 401);
+    assert.equal((await direct(signed("EMP-APPROVER", "detail", randomUUID()))).status, 401);
+    assert.equal((await request(foundationApp).post("/api/v1/mcp/invoke")
+      .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress").send(body)).status, 503);
+    eligibleApprovers = [];
+    assert.equal((await invoke("EMP-APPROVER", "erp_get_approval")).status, 404);
+    eligibleApprovers = ["EMP-APPROVER"];
+    readMode = "denied";
+    assert.equal((await invoke("EMP-REQUESTER", "erp_get_approval_status")).status, 403);
+    readMode = "allow";
+    store.resolve({ approvalRequestId: id, approverId: "EMP-APPROVER",
+      currentlyEligibleApprovers: ["EMP-APPROVER"], decision: "REJECTED" });
+    assert.equal((await invoke("EMP-APPROVER", "erp_get_approval")).status, 404);
+    assert.equal((await invoke("EMP-REQUESTER", "erp_get_approval_status")).body.result.status, "REJECTED");
+  } finally {
+    eligibleApprovers = ["EMP-APPROVER"];
+    readMode = "allow";
+  }
+});
+
+test("approval detail and status reject malformed upstream responses and redirects", async () => {
+  const { getApprovalRead } = await import("../src/api/mcp/approvalReads");
+  const { loadConfig } = await import("../src/config/env");
+  const id = randomUUID();
+  const fake = express();
+  let redirect = false;
+  let followed = false;
+  fake.get("/api/v1/mcp-approvals/:id/:status?", (_req, res) => {
+    if (redirect) return res.redirect("/stolen");
+    res.json({
+      approvalRequestId: randomUUID(), status: "PENDING", executionStatus: "NOT_SCHEDULED",
+      deliveryAttempts: null, createdAt: new Date().toISOString(), resolvedAt: null
+    });
+  });
+  fake.get("/stolen", (_req, res) => { followed = true; res.sendStatus(200); });
+  const server = fake.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const config = { ...loadConfig(), navigatorUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  const invoke = (kind: "detail" | "status") =>
+    getApprovalRead(config, "EMP-1", { approvalRequestId: id }, kind, String(Date.now()), "0".repeat(64));
+  try {
+    await assert.rejects(invoke("status"), { code: "invalid_navigator_response" });
+    await assert.rejects(invoke("detail"), { code: "invalid_navigator_response" });
+    redirect = true;
+    await assert.rejects(invoke("status"), { code: "navigator_unavailable" });
+    assert.equal(followed, false);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
 test("my-work delegated Navigator assertions bind actor and page and expire", async () => {
   const body = { functionName: "erp_get_my_work", input: { limit: 1 } };
   const actor = "EMP-MY-WORK";
@@ -1329,6 +1426,45 @@ test("requisition lookup enforces P2P authority and exposes only requisition IDs
       assert.equal(denied.status, status, testMode);
       assert.equal(denied.body.result, undefined);
     }
+  } finally {
+    readMode = "allow";
+  }
+});
+
+test("requisition detail exposes reviewed operational fields only to authorized P2P actors", async () => {
+  const { createRequisition } = await import("../src/domain/p2p/requisition/requisitionService");
+  const { addRequisitionLine } = await import("../src/domain/p2p/requisition/requisitionLineService");
+  const requisition = createRequisition({
+    requester: "PRIVATE-REQUESTER", department: "PRIVATE-DEPARTMENT", currencyCode: "USD", neededByDate: "2027-01-01"
+  });
+  addRequisitionLine({ requisitionId: requisition.requisition_id, description: "PRIVATE-DESCRIPTION", quantity: 2, unitPrice: 25 });
+  const body = { functionName: "p2p_get_requisition", input: { id: requisition.requisition_id } };
+  const invoke = (input: unknown = body) => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(input);
+  try {
+    checked = [];
+    const result = await invoke();
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.result, {
+      requisition_id: requisition.requisition_id, state: "Draft", total_amount: 50,
+      currency_code: "USD", needed_by_date: "2027-01-01", version: 2
+    });
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.equal(JSON.stringify(result.body).includes("PRIVATE-"), false);
+    assert.equal(checked[0].domain, "P2P");
+    assert.deepEqual(checked[0].context, { requesterId: "EMP-1", resourceType: "requisition" });
+    assert.equal((await invoke({ ...body, input: { ...body.input, fields: ["requester"] } })).status, 400);
+    assert.equal((await invoke({ ...body, input: { id: "missing" } })).status, 404);
+    const rpc = await request(meshApp).post("/mesh/mcp-v2/rpc").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).set("MCP-Protocol-Version", "2025-06-18")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "p2p_get_requisition", arguments: body.input } });
+    assert.equal(rpc.status, 200, JSON.stringify(rpc.body));
+    assert.equal(rpc.body.result.structuredContent.total_amount, 50);
+    readMode = "denied";
+    assert.equal((await invoke()).status, 403);
+    readMode = "error";
+    assert.equal((await invoke()).status, 503);
   } finally {
     readMode = "allow";
   }
@@ -2816,8 +2952,9 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
+    "erp_get_approval", "erp_get_approval_status",
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
-  ]);
+  ].concat("p2p_get_requisition").sort());
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 15, method: "tools/list" });
@@ -2828,7 +2965,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 16, method: "tools/list" });
   assert.equal(requisitionCatalog.status, 200);
-  assert.deepEqual(requisitionCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["p2p_find_requisition"]);
+  assert.deepEqual(requisitionCatalog.body.result.tools.map((tool: { name: string }) => tool.name).sort(),
+    ["p2p_find_requisition", "p2p_get_requisition"]);
+  const requisitionGet = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_get_requisition");
+  assert.deepEqual(Object.keys(requisitionGet.inputSchema.properties), ["id"]);
+  assert.equal(requisitionGet.inputSchema.additionalProperties, false);
   const purchaseOrderCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=purchase_order`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 19, method: "tools/list" });

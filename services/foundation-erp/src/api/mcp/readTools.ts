@@ -5,6 +5,7 @@ import { engineGet } from "./engineClients";
 import { ReadModelEntry, getReadModelEntry, readModel, tableColumns } from "./readModel";
 import type { McpToolDefinition } from "./registry";
 import { myWorkTool } from "./myWork";
+import { approvalReadTools } from "./approvalReads";
 import { nextStepsTool } from "./nextSteps";
 
 const MAX_LIMIT = 100;
@@ -1068,6 +1069,7 @@ function crossCuttingTools(): McpToolDefinition[] {
   const base = { riskLevel: "Low" as const, kind: "read" as const };
   return [
     myWorkTool,
+    ...approvalReadTools,
     nextStepsTool,
     {
       ...base,

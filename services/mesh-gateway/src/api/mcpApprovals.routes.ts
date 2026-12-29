@@ -24,7 +24,7 @@ export const approvalListSchema = z.object({
   }).strict()).max(100),
   nextCursor: z.string().regex(/^[A-Za-z0-9_-]+$/).max(512).nullable()
 }).strict();
-const approvalDetailSchema = z.object({
+export const approvalDetailSchema = z.object({
   approvalRequestId: z.string().uuid(), status: z.literal("PENDING"), proposalHash: z.string().regex(/^[a-f0-9]{64}$/),
   proposal: z.object({
     toolName: z.string().min(1), input: z.record(z.unknown()), requesterId: z.string().min(1), domain: domainSchema,
@@ -32,7 +32,7 @@ const approvalDetailSchema = z.object({
     contractVersion: z.string().min(1), context: z.record(z.unknown()), decisionSnapshot: z.record(z.unknown())
   }).strict(), requiredTier: tierSchema, reasons: z.array(z.string()), createdAt: z.string().datetime()
 }).strict();
-const approvalStatusSchema = z.object({
+export const approvalStatusSchema = z.object({
   approvalRequestId: z.string().uuid(),
   status: z.enum(["PENDING", "APPROVED", "REJECTED"]),
   executionStatus: z.enum(["NOT_SCHEDULED", "PENDING", "RETRYING", "CONFIRMED"]),
