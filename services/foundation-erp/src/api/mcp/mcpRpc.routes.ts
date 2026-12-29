@@ -119,9 +119,20 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
             required: ["id"],
             additionalProperties: false
+          } : tool.name === "p2p_list_requisition_lines" ? {
+            type: "object",
+            properties: {
+              requisitionId: { type: "string", minLength: 1 },
+              limit: { type: "integer", minimum: 1, maximum: 100 },
+              cursor: { type: "string", minLength: 1, maxLength: 200 }
+            },
+            required: ["requisitionId"],
+            additionalProperties: false
           } : tool.inputSchema;
           const description = tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
+            : tool.name === "p2p_list_requisition_lines"
+            ? "List a requisition's lines, quantities, prices and tax details. Returns up to 100 lines with a cursor."
             : tool.name === "p2p_find_supplier"
             ? "Find suppliers by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "p2p_find_requisition"

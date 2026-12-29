@@ -42,6 +42,7 @@ let graphMode: "normal" | "stale" | "missing" | "malformed" | "bad-link" | "erro
 let loseProposalResponse = false;
 let mode: "allow" | "tier0" | "denied" | "error" | "malformed" | "contradictory" = "allow";
 let readMode: typeof mode = "allow";
+let deniedReadResource: string | null = null;
 let governanceMode: "allow" | "approval" | "escalation" | "deny" | "error" | "malformed" | "invalid" | "skipped" | "changed" = "allow";
 let checked: Array<Record<string, unknown>> = [];
 let governanceChecked: Array<Record<string, unknown>> = [];
@@ -75,6 +76,9 @@ before(async () => {
   authority.post("/authority/check", (req, res) => {
     assert.equal(req.header("x-api-key"), "authority-test-key");
     checked.push(req.body as Record<string, unknown>);
+    if (req.body.action === "read" && req.body.context?.resourceType === deniedReadResource) {
+      return res.json({ allowed: false, effectiveTier: 2, requiredTier: 1, reasons: ["Read denied"] });
+    }
     const decisionMode = req.body.action === "read" ? readMode : mode;
     if (decisionMode === "error") return res.status(503).json({ detail: "unavailable" });
     if (decisionMode === "malformed") return res.json({ allowed: true });
@@ -1470,6 +1474,89 @@ test("requisition detail exposes reviewed operational fields only to authorized 
   }
 });
 
+test("requisition lines are scoped, paginated and require parent and line authority", async () => {
+  const { createRequisition } = await import("../src/domain/p2p/requisition/requisitionService");
+  const { addRequisitionLine } = await import("../src/domain/p2p/requisition/requisitionLineService");
+  const requisition = createRequisition({ requester: "PRIVATE-REQUESTER", currencyCode: "USD" });
+  const other = createRequisition({ requester: "OTHER-REQUESTER", currencyCode: "USD" });
+  const add = (requisitionId: string, description: string) =>
+    addRequisitionLine({ requisitionId, description, quantity: 2, unitPrice: 25 }).line.requisition_line_id;
+  const ids = ["First", "Second", "Third"].map((description) => add(requisition.requisition_id, description)).sort();
+  add(other.requisition_id, "OTHER-REQUISITION-LINE");
+  const invoke = (input: Record<string, unknown>) => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "p2p_list_requisition_lines", input });
+  const base = { requisitionId: requisition.requisition_id, limit: 2 };
+  try {
+    checked = [];
+    const first = await invoke(base);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.headers["cache-control"], "no-store");
+    assert.deepEqual(checked.map((check) => (check.context as { resourceType: string }).resourceType),
+      ["requisition", "requisition_line"]);
+    assert.deepEqual(first.body.result.lines.map((line: { requisition_line_id: string }) => line.requisition_line_id), ids.slice(0, 2));
+    assert.equal(first.body.result.nextCursor, ids[1]);
+    assert.equal(first.body.result.lines[0].line_total, 50);
+    assert.equal(JSON.stringify(first.body).includes("PRIVATE-REQUESTER"), false);
+    assert.equal(JSON.stringify(first.body).includes("OTHER-REQUISITION-LINE"), false);
+    const last = await invoke({ ...base, cursor: first.body.result.nextCursor });
+    assert.equal(last.status, 200, JSON.stringify(last.body));
+    assert.deepEqual(last.body.result.lines.map((line: { requisition_line_id: string }) => line.requisition_line_id), ids.slice(2));
+    assert.equal(last.body.result.nextCursor, null);
+    const empty = await invoke({ requisitionId: requisition.requisition_id, cursor: ids[2] });
+    assert.deepEqual(empty.body.result.lines, []);
+    assert.equal(empty.body.result.nextCursor, null);
+    const rpc = await request(meshApp).post("/mesh/mcp-v2/rpc").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`).set("MCP-Protocol-Version", "2025-06-18")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "p2p_list_requisition_lines", arguments: base } });
+    assert.equal(rpc.status, 200, JSON.stringify(rpc.body));
+    assert.equal(rpc.body.result.structuredContent.nextCursor, ids[1]);
+    for (const input of [{ ...base, limit: 0 }, { ...base, limit: 101 }, { ...base, cursor: "" }, { ...base, fields: ["requester"] }]) {
+      assert.equal((await invoke(input)).status, 400);
+    }
+    assert.equal((await invoke({ requisitionId: "missing" })).status, 404);
+    deniedReadResource = "requisition";
+    assert.equal((await invoke(base)).status, 403);
+    deniedReadResource = "requisition_line";
+    assert.equal((await invoke(base)).status, 403);
+    deniedReadResource = null;
+    readMode = "error";
+    assert.equal((await invoke(base)).status, 503);
+  } finally {
+    deniedReadResource = null;
+    readMode = "allow";
+  }
+});
+
+test("requisition line pages honor the default and maximum limits", async () => {
+  const { createRequisition } = await import("../src/domain/p2p/requisition/requisitionService");
+  const requisition = createRequisition({ requester: "PAGE-TEST", currencyCode: "USD" });
+  const prefix = `REQ-L-PAGE-${randomUUID()}-`;
+  const insert = db.prepare(`INSERT INTO p2p_requisition_line
+    (requisition_line_id, requisition_id, description, quantity, unit_price, line_total, created_at)
+    VALUES (?, ?, 'Item', 1, 1, 1, ?)`);
+  db.transaction(() => {
+    for (let index = 0; index < 101; index++) {
+      insert.run(`${prefix}${String(index).padStart(3, "0")}`, requisition.requisition_id, new Date().toISOString());
+    }
+  })();
+  const invoke = (input: Record<string, unknown>) => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send({ functionName: "p2p_list_requisition_lines", input });
+  const firstDefault = await invoke({ requisitionId: requisition.requisition_id });
+  assert.equal(firstDefault.status, 200, JSON.stringify(firstDefault.body));
+  assert.equal(firstDefault.body.result.lines.length, 25);
+  assert.equal(firstDefault.body.result.nextCursor, `${prefix}024`);
+  const maximum = await invoke({ requisitionId: requisition.requisition_id, limit: 100 });
+  assert.equal(maximum.status, 200, JSON.stringify(maximum.body));
+  assert.equal(maximum.body.result.lines.length, 100);
+  assert.equal(maximum.body.result.nextCursor, `${prefix}099`);
+  const last = await invoke({ requisitionId: requisition.requisition_id, limit: 100, cursor: maximum.body.result.nextCursor });
+  assert.equal(last.status, 200, JSON.stringify(last.body));
+  assert.equal(last.body.result.lines.length, 1);
+  assert.equal(last.body.result.lines[0].requisition_line_id, `${prefix}100`);
+  assert.equal(last.body.result.nextCursor, null);
+});
+
 test("purchase-order lookup enforces P2P authority and excludes supplier, requisition and amount", async () => {
   const timestamp = new Date().toISOString();
   const supplierId = `SUP-PO-MCP-${randomUUID()}`;
@@ -2756,6 +2843,23 @@ test("Mesh rejects a malformed success from Foundation", async () => {
   const fake = express();
   fake.use(express.json());
   fake.post("/api/v1/mcp/v2/invoke", (req, res) => {
+    if (req.body.functionName === "p2p_list_requisition_lines") {
+      const id = req.body.input.requisitionId as string;
+      const line = {
+        requisition_line_id: "LINE-1", description: "Item", quantity: 1, unit_price: 10, line_total: 10,
+        tax_code_id: null, tax_applicability: null, tax_rate_percent: null, tax_amount: 0
+      };
+      return res.json({
+        functionName: req.body.functionName,
+        result: {
+          requisitionId: id === "wrong-parent" ? "other" : id,
+          lines: id === "extra-field" ? [{ ...line, requester: "PRIVATE" }]
+            : id === "bad-order" ? [{ ...line, requisition_line_id: "LINE-2" }, line]
+            : id === "too-many" ? [line, { ...line, requisition_line_id: "LINE-2" }] : [line],
+          nextCursor: id === "wrong-cursor" ? "LINE-2" : null
+        }
+      });
+    }
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
@@ -2843,6 +2947,17 @@ test("Mesh rejects a malformed success from Foundation", async () => {
       .send({ functionName: "h2r_find_position", input: { text: "MCP Analyst" } });
     assert.equal(result.status, 502);
     assert.equal(result.body.title, "invalid_foundation_response");
+    for (const id of ["wrong-parent", "extra-field", "bad-order", "too-many", "wrong-cursor"]) {
+      const lines = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`)
+        .send({ functionName: "p2p_list_requisition_lines", input: { requisitionId: id, limit: id === "bad-order" ? 2 : 1 } });
+      assert.equal(lines.status, 502, id);
+      assert.equal(JSON.stringify(lines.body).includes("PRIVATE"), false);
+    }
+    const validLines = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token("EMP-1")}`)
+      .send({ functionName: "p2p_list_requisition_lines", input: { requisitionId: "valid", limit: 1 } });
+    assert.equal(validLines.status, 200);
     const malformedProposal = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
       .set("Authorization", `Bearer ${token("EMP-1")}`)
       .send({ functionName: "h2r_activate_assignment", input: { assignmentId }, idempotencyKey: "key" });
@@ -2954,7 +3069,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
     "erp_get_approval", "erp_get_approval_status",
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
-  ].concat("p2p_get_requisition").sort());
+  ].concat("p2p_get_requisition", "p2p_list_requisition_lines").sort());
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 15, method: "tools/list" });
@@ -2994,7 +3109,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 44, method: "tools/list" });
   assert.equal(requisitionLineCatalog.status, 200);
-  assert.deepEqual(requisitionLineCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["p2p_find_requisition_line"]);
+  assert.deepEqual(requisitionLineCatalog.body.result.tools.map((tool: { name: string }) => tool.name).sort(),
+    ["p2p_find_requisition_line", "p2p_list_requisition_lines"]);
+  const requisitionLines = requisitionLineCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_list_requisition_lines");
+  assert.deepEqual(Object.keys(requisitionLines.inputSchema.properties), ["requisitionId", "limit", "cursor"]);
+  assert.equal(requisitionLines.inputSchema.additionalProperties, false);
   const purchaseOrderLineCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=purchase_order_line`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 46, method: "tools/list" });

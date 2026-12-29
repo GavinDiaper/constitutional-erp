@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Router, type Request } from "express";
 import { z } from "zod";
 import { approvalReadInputSchema, getApprovalRead } from "./approvalReads";
-import { getRequisitionForMcp, requisitionReadInputSchema } from "./requisitionRead";
+import { getRequisitionForMcp, listRequisitionLinesForMcp, requisitionLinesInputSchema, requisitionReadInputSchema } from "./requisitionRead";
 import type { AppConfig } from "../../config/env";
 import type { EventActor } from "../../events/eventStore";
 import { HttpError } from "../../utils/errors";
@@ -133,6 +133,7 @@ const reviewedTools = {
   h2r_find_contractor_accrual: ["h2r", "ContractorAccrual", "find", "read"],
   p2p_find_supplier: ["p2p", "Supplier", "find", "read"],
   p2p_get_requisition: ["p2p", "Requisition", "get", "read"],
+  p2p_list_requisition_lines: ["p2p", "RequisitionLine", "list", "read"],
   p2p_find_requisition: ["p2p", "Requisition", "find", "read"],
   p2p_find_requisition_line: ["p2p", "RequisitionLine", "find", "read"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder", "find", "read"],
@@ -235,6 +236,13 @@ export async function dispatchMcpV2(
     if (!parameters.success) throw new HttpError(400, "invalid_input", "A requisition ID is required");
     await requireReadAccess(config, actorId, "P2P", "requisition");
     return { functionName, result: getRequisitionForMcp(parameters.data.id) };
+  }
+  if (functionName === "p2p_list_requisition_lines") {
+    const parameters = requisitionLinesInputSchema.safeParse(toolInput);
+    if (!parameters.success) throw new HttpError(400, "invalid_input", "Invalid requisition line list input");
+    await requireReadAccess(config, actorId, "P2P", "requisition");
+    await requireReadAccess(config, actorId, "P2P", "requisition_line");
+    return { functionName, result: listRequisitionLinesForMcp(parameters.data) };
   }
   if (functionName === "h2r_find_employee" || functionName === "p2p_find_supplier" ||
       functionName === "o2c_find_customer" || functionName === "r2r_find_legal_entity" ||

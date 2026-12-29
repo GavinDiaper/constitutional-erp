@@ -32,6 +32,21 @@ const myWorkInputSchema = z.object({
 }).strict();
 const approvalReadInputSchema = z.object({ approvalRequestId: z.string().uuid() }).strict();
 const requisitionReadInputSchema = z.object({ id: z.string().min(1) }).strict();
+const requisitionLinesInputSchema = z.object({
+  requisitionId: z.string().min(1),
+  limit: z.number().int().min(1).max(100).optional(),
+  cursor: z.string().min(1).max(200).optional()
+}).strict();
+const requisitionLinesResultSchema = z.object({
+  requisitionId: z.string().min(1),
+  lines: z.array(z.object({
+    requisition_line_id: z.string().min(1), description: z.string(),
+    quantity: z.number().finite(), unit_price: z.number().finite(), line_total: z.number().finite(),
+    tax_code_id: z.string().nullable(), tax_applicability: z.string().nullable(),
+    tax_rate_percent: z.number().finite().nullable(), tax_amount: z.number().finite()
+  }).strict()).max(100),
+  nextCursor: z.string().min(1).max(200).nullable()
+}).strict();
 const requisitionReadResultSchema = z.object({
   requisition_id: z.string().min(1),
   state: z.enum(["Draft", "Submitted", "Approved", "ConvertedToPO", "Rejected", "Cancelled"]),
@@ -91,6 +106,19 @@ const lookupResultSchema = z.object({
 type Invocation = z.infer<typeof requestSchema>;
 
 function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "p2p_list_requisition_lines") {
+    const parameters = requisitionLinesInputSchema.safeParse(invocation.input);
+    const result = requisitionLinesResultSchema.safeParse(value);
+    if (!parameters.success || !result.success || result.data.requisitionId !== parameters.data.requisitionId ||
+        result.data.lines.length > (parameters.data.limit ?? 25) ||
+        result.data.lines.some((line, index) =>
+          line.requisition_line_id <= (index === 0 ? (parameters.data.cursor ?? "") : result.data.lines[index - 1].requisition_line_id)) ||
+        (result.data.nextCursor !== null && (result.data.lines.length !== (parameters.data.limit ?? 25) ||
+          result.data.nextCursor !== result.data.lines[result.data.lines.length - 1].requisition_line_id))) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned invalid requisition lines");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "p2p_get_requisition") {
     const parameters = requisitionReadInputSchema.safeParse(invocation.input);
     const result = requisitionReadResultSchema.safeParse(value);
@@ -313,6 +341,7 @@ const rpcToolDomains = {
   h2r_find_contractor_accrual: ["h2r", "ContractorAccrual"],
   p2p_find_supplier: ["p2p", "Supplier"],
   p2p_get_requisition: ["p2p", "Requisition"],
+  p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],
   p2p_find_goods_receipt: ["p2p", "GoodsReceipt"],
