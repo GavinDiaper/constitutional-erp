@@ -384,6 +384,22 @@ export function findPaymentForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findShipmentForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_shipment");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "shipment" ||
+      entry.primaryKey !== "shipment_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C shipment lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["tracking_number"],
+    searchColumns: ["shipment_id", "tracking_number", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "order_id", "ship_date", "carrier",
+      "version", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
