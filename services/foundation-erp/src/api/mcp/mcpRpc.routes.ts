@@ -22,6 +22,9 @@ const activationSchema = z.object({
   assignmentId: z.string().min(1), dryRun: z.boolean().optional(),
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const requisitionSubmissionSchema = z.object({
+  requisitionId: z.string().min(1), dryRun: z.literal(true)
+}).strict();
 const filterSchema = z.object({
   domain: z.string().min(1).max(30).optional(),
   entity: z.string().min(1).max(100).optional()
@@ -114,6 +117,11 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["assignmentId"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_submit_requisition" ? {
+            type: "object",
+            properties: { requisitionId: { type: "string", minLength: 1 }, dryRun: { const: true } },
+            required: ["requisitionId", "dryRun"],
+            additionalProperties: false
           } : tool.name === "p2p_get_requisition" ? {
             type: "object",
             properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
@@ -129,7 +137,9 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["requisitionId"],
             additionalProperties: false
           } : tool.inputSchema;
-          const description = tool.name === "p2p_get_requisition"
+          const description = tool.name === "p2p_submit_requisition"
+            ? "Preview requisition submission policy only. Submission and approval proposals are not enabled."
+            : tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
             : tool.name === "p2p_list_requisition_lines"
             ? "List a requisition's lines, quantities, prices and tax details. Returns up to 100 lines with a cursor."
@@ -246,6 +256,13 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
         }
         const { assignmentId, dryRun, idempotencyKey } = activation.data;
         invocation = { functionName: tool.name, input: { assignmentId }, dryRun, idempotencyKey };
+      } else if (tool.name === "p2p_submit_requisition") {
+        const submission = requisitionSubmissionSchema.safeParse(call.data.arguments);
+        if (!submission.success) {
+          res.json(error(id, -32602, "Requisition submission requires dryRun: true and a requisition ID"));
+          return;
+        }
+        invocation = { functionName: tool.name, input: { requisitionId: submission.data.requisitionId }, dryRun: true };
       } else {
         invocation = { functionName: tool.name, input: call.data.arguments };
       }

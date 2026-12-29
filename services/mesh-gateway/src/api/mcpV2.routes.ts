@@ -32,6 +32,40 @@ const myWorkInputSchema = z.object({
 }).strict();
 const approvalReadInputSchema = z.object({ approvalRequestId: z.string().uuid() }).strict();
 const requisitionReadInputSchema = z.object({ id: z.string().min(1) }).strict();
+const requisitionSubmissionInputSchema = z.object({ requisitionId: z.string().min(1) }).strict();
+const policyAuthoritySchema = z.object({
+  allowed: z.boolean(), effectiveTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5),
+  reasons: z.array(z.string())
+}).strict();
+const policyGovernanceSchema = z.object({
+  allowed: z.boolean(), requiresApproval: z.boolean(), requiredApproverTier: z.number().int().min(1).max(5).optional(),
+  escalatedToTier: z.number().int().min(1).max(5).optional(), riskLevel: z.enum(["Low", "Medium", "High"]).optional(),
+  violations: z.array(z.string()), constraints: z.array(z.string()), matchedRules: z.array(z.string())
+}).strict();
+const requisitionSubmissionResultSchema = z.object({
+  status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
+  executionEnabled: z.literal(false),
+  preview: z.object({
+    tool: z.literal("p2p_submit_requisition"), input: requisitionSubmissionInputSchema,
+    entityType: z.literal("Requisition"), entityId: z.string().min(1), state: z.literal("Draft"),
+    amount: z.number().finite().nonnegative(), currency: z.string().length(3).nullable()
+  }).strict(),
+  authority: policyAuthoritySchema, governance: policyGovernanceSchema.optional(), requiredTier: z.number().int().min(1).max(5).optional()
+}).strict().refine((value) => {
+  const allowed = value.authority.allowed && value.authority.effectiveTier >= 1 &&
+    value.authority.effectiveTier >= value.authority.requiredTier;
+  if (!allowed) return value.availability === "BLOCKED_AUTHORITY" && !value.governance && value.requiredTier === undefined;
+  const governance = value.governance;
+  if (!governance || (governance.requiresApproval && !governance.requiredApproverTier) ||
+      (governance.allowed && (governance.requiresApproval || governance.escalatedToTier)) ||
+      governance.constraints.some((reason) => reason.startsWith("SkippedRuleMissingContext:"))) return false;
+  const blocked = governance.violations.length > 0 ||
+    (!governance.allowed && !governance.requiresApproval && !governance.escalatedToTier);
+  const expected = blocked ? "BLOCKED_GOVERNANCE" :
+    governance.requiresApproval || governance.escalatedToTier ? "NEEDS_APPROVAL" : "AVAILABLE";
+  return value.availability === expected && value.requiredTier === Math.max(
+    1, value.authority.requiredTier, governance.requiredApproverTier ?? 0, governance.escalatedToTier ?? 0);
+});
 const requisitionLinesInputSchema = z.object({
   requisitionId: z.string().min(1),
   limit: z.number().int().min(1).max(100).optional(),
@@ -106,6 +140,16 @@ const lookupResultSchema = z.object({
 type Invocation = z.infer<typeof requestSchema>;
 
 function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "p2p_submit_requisition") {
+    const parameters = requisitionSubmissionInputSchema.safeParse(invocation.input);
+    const result = requisitionSubmissionResultSchema.safeParse(value);
+    if (invocation.dryRun !== true || !parameters.success || !result.success ||
+        result.data.preview.input.requisitionId !== parameters.data.requisitionId ||
+        result.data.preview.entityId !== parameters.data.requisitionId) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition submission preview");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "p2p_list_requisition_lines") {
     const parameters = requisitionLinesInputSchema.safeParse(invocation.input);
     const result = requisitionLinesResultSchema.safeParse(value);
@@ -315,7 +359,7 @@ function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | 
   if (message.method !== "tools/call") return undefined;
   const call = rpcCallSchema.safeParse(message.params);
   if (!call.success) return undefined;
-  if (call.data.name === "h2r_activate_assignment") {
+  if (call.data.name === "h2r_activate_assignment" || call.data.name === "p2p_submit_requisition") {
     const { dryRun, idempotencyKey, ...input } = call.data.arguments;
     const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
     return invocation.success ? invocation.data : undefined;
@@ -341,6 +385,7 @@ const rpcToolDomains = {
   h2r_find_contractor_accrual: ["h2r", "ContractorAccrual"],
   p2p_find_supplier: ["p2p", "Supplier"],
   p2p_get_requisition: ["p2p", "Requisition"],
+  p2p_submit_requisition: ["p2p", "Requisition"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],
