@@ -22,7 +22,7 @@ import {
   findTimesheetLineForMcpV2, findCredentialForMcpV2, findAuthorityRuleForMcpV2,
   findContractForMcpV2, findContractVersionForMcpV2, findQuoteForMcpV2, findQuoteLineForMcpV2,
   findSalesOrderForMcpV2, findSalesOrderLineForMcpV2, findInvoiceForMcpV2,
-  findInvoiceLineForMcpV2
+  findInvoiceLineForMcpV2, findPaymentForMcpV2
 } from "./readTools";
 
 const requestSchema = z.object({
@@ -43,7 +43,7 @@ const lookupInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional()
 }).strict();
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_authority_rule", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "o2c_contract", "o2c_contract_version", "o2c_quote", "o2c_quote_line", "o2c_sales_order", "o2c_sales_order_line", "o2c_invoice", "o2c_invoice_line", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_authority_rule", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "o2c_contract", "o2c_contract_version", "o2c_quote", "o2c_quote_line", "o2c_sales_order", "o2c_sales_order_line", "o2c_invoice", "o2c_invoice_line", "o2c_payment", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -145,6 +145,7 @@ const reviewedTools = {
   o2c_find_sales_order_line: ["o2c", "SalesOrderLine", "find", "read"],
   o2c_find_invoice: ["o2c", "Invoice", "find", "read"],
   o2c_find_invoice_line: ["o2c", "InvoiceLine", "find", "read"],
+  o2c_find_payment: ["o2c", "Payment", "find", "read"],
   r2r_find_legal_entity: ["r2r", "LegalEntity", "find", "read"],
   inv_find_sku: ["inv", "Sku", "find", "read"],
   inv_find_organization: ["inv", "Organization", "find", "read"],
@@ -219,6 +220,7 @@ export async function dispatchMcpV2(
       functionName === "o2c_find_sales_order_line" ||
       functionName === "o2c_find_invoice" ||
       functionName === "o2c_find_invoice_line" ||
+      functionName === "o2c_find_payment" ||
       functionName === "inv_find_sku" || functionName === "inv_find_organization" || functionName === "inv_find_bin" ||
       functionName === "proj_find_project" || functionName === "proj_find_wbs_element" ||
       functionName === "h2r_find_assignment" || functionName === "h2r_find_employee_skill" ||
@@ -268,6 +270,7 @@ export async function dispatchMcpV2(
       o2c_find_sales_order_line: { domain: "O2C", resource: "sales_order_line", table: "o2c_sales_order_line" },
       o2c_find_invoice: { domain: "O2C", resource: "invoice", table: "o2c_invoice" },
       o2c_find_invoice_line: { domain: "O2C", resource: "invoice_line", table: "o2c_invoice_line" },
+      o2c_find_payment: { domain: "O2C", resource: "payment", table: "o2c_payment" },
       r2r_find_legal_entity: { domain: "R2R", resource: "legal_entity", table: "r2r_legal_entity" },
       inv_find_sku: { domain: "INV", resource: "sku", table: "inv_sku" },
       inv_find_organization: { domain: "INV", resource: "organization", table: "inv_organization" },
@@ -319,6 +322,8 @@ export async function dispatchMcpV2(
           ? findInvoiceForMcpV2(search.data)
         : functionName === "o2c_find_invoice_line"
           ? findInvoiceLineForMcpV2(search.data)
+        : functionName === "o2c_find_payment"
+          ? findPaymentForMcpV2(search.data)
         : functionName === "p2p_find_requisition"
           ? findRequisitionForMcpV2(search.data)
         : functionName === "p2p_find_purchase_order"

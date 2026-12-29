@@ -368,6 +368,22 @@ export function findInvoiceLineForMcpV2(input: { text: string; limit?: number })
   })(input);
 }
 
+export function findPaymentForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("o2c_payment");
+  if (!entry || entry.domain !== "o2c" || entry.entity !== "payment" ||
+      entry.primaryKey !== "payment_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "O2C payment lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["state"],
+    searchColumns: ["payment_id", "state"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "invoice_id", "amount", "received_at",
+      "version", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
