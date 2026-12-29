@@ -453,6 +453,44 @@ export function findCoaCombinationRuleForMcpV2(input: { text: string; limit?: nu
   })(input);
 }
 
+export function findCoaCombinationRuleConditionForMcpV2(input: { text: string; limit?: number }) {
+  const text = input.text.trim();
+  if (!text) throw new HttpError(400, "invalid_input", "Provide non-empty search text");
+  const tokens = text.split(/\s+/).filter(Boolean);
+  const searchColumns = ["condition_id", "expected_value"];
+  const where = tokens.map(() =>
+    `(${searchColumns.map((column) => `CAST(${quote(column)} AS TEXT) LIKE ? ESCAPE '\\'`).join(" OR ")})`
+  ).join(" AND ");
+  const params = tokens.flatMap((token) => {
+    const pattern = `%${token.replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
+    return searchColumns.map(() => pattern);
+  });
+  const rows = db.prepare(
+    `SELECT condition_id, expected_value
+     FROM r2r_coa_combination_rule_condition
+     WHERE ${where}
+     LIMIT ${MAX_FIND_CANDIDATES + 1}`
+  ).all(...params) as Array<{ condition_id: string; expected_value: string }>;
+  const truncated = rows.length > MAX_FIND_CANDIDATES;
+  const scored = rows.slice(0, MAX_FIND_CANDIDATES).map((row) => ({
+    id: row.condition_id,
+    label: row.expected_value,
+    score: row.expected_value.toLowerCase() === text.toLowerCase() ? 1
+      : row.condition_id.toLowerCase() === text.toLowerCase() ? 0.85
+      : 0.4
+  })).sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
+  const limit = input.limit ?? 10;
+  const candidates = scored.slice(0, limit);
+  const ambiguous = scored.length > 1 || truncated;
+  return {
+    table: "r2r_coa_combination_rule_condition",
+    query: input.text,
+    candidates,
+    ambiguous,
+    resolved: scored.length === 1 && !truncated ? scored[0].id : undefined
+  };
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {

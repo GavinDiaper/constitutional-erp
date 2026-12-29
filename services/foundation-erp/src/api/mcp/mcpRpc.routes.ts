@@ -183,6 +183,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find R2R account segment values by value or segment-definition ID. Returns minimal candidates; account links and timestamps are excluded."
             : tool.name === "r2r_find_coa_combination_rule"
             ? "Find R2R COA combination rules by rule ID or name. Returns minimal candidates; description, active flag, conditions and timestamps are excluded."
+            : tool.name === "r2r_find_coa_combination_rule_condition"
+            ? "Find R2R COA combination-rule conditions by condition ID or expected value. Returns minimal candidates; rule and segment-definition links and timestamps are excluded."
             : tool.name === "r2r_find_legal_entity"
             ? "Find legal entities by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "inv_find_sku"
