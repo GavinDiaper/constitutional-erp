@@ -40,10 +40,11 @@ let eligibleApprovers = ["EMP-APPROVER"];
 let eligibilityFailure = false;
 let graphMode: "normal" | "stale" | "missing" | "malformed" | "bad-link" | "error" | "changed" = "normal";
 let loseProposalResponse = false;
-let mode: "allow" | "tier0" | "denied" | "error" | "malformed" | "contradictory" = "allow";
+let mode: "allow" | "tier0" | "denied" | "error" | "malformed" | "contradictory" | "redirect" = "allow";
 let readMode: typeof mode = "allow";
 let deniedReadResource: string | null = null;
-let governanceMode: "allow" | "approval" | "escalation" | "deny" | "error" | "malformed" | "invalid" | "skipped" | "changed" = "allow";
+let governanceMode: "allow" | "approval" | "escalation" | "deny" | "error" | "malformed" | "invalid" | "skipped" | "changed" | "highRisk" | "redirect" = "allow";
+let policyRedirectsFollowed = 0;
 let checked: Array<Record<string, unknown>> = [];
 let governanceChecked: Array<Record<string, unknown>> = [];
 let changeRequisitionDuringPolicy: string | null = null;
@@ -81,6 +82,7 @@ before(async () => {
       return res.json({ allowed: false, effectiveTier: 2, requiredTier: 1, reasons: ["Read denied"] });
     }
     const decisionMode = req.body.action === "read" ? readMode : mode;
+    if (decisionMode === "redirect") return res.redirect(307, "/policy-redirect-target");
     if (decisionMode === "error") return res.status(503).json({ detail: "unavailable" });
     if (decisionMode === "malformed") return res.json({ allowed: true });
     if (decisionMode === "contradictory") return res.json({ allowed: true, effectiveTier: 1, requiredTier: 4, reasons: [] });
@@ -93,6 +95,7 @@ before(async () => {
   authority.post("/governance/evaluate", (req, res) => {
     assert.equal(req.header("x-api-key"), "governance-test-key");
     governanceChecked.push(req.body as Record<string, unknown>);
+    if (governanceMode === "redirect") return res.redirect(307, "/policy-redirect-target");
     if (changeRequisitionDuringPolicy && req.body.action === "submit") {
       db.prepare("UPDATE p2p_requisition SET total_amount = total_amount + 1 WHERE requisition_id = ?").run(changeRequisitionDuringPolicy);
     }
@@ -102,14 +105,19 @@ before(async () => {
       db.prepare("UPDATE h2r_assignment SET department = ? WHERE assignment_id = ?").run("Changed", assignmentId);
     }
     return res.json({
-      allowed: governanceMode === "allow" || governanceMode === "skipped" || governanceMode === "changed" || governanceMode === "invalid",
+      allowed: governanceMode === "allow" || governanceMode === "skipped" || governanceMode === "changed" || governanceMode === "invalid" || governanceMode === "highRisk",
       requiresApproval: governanceMode === "approval" || governanceMode === "invalid",
       ...(governanceMode === "approval" || governanceMode === "invalid" ? { requiredApproverTier: 3 } : {}),
       ...(governanceMode === "escalation" ? { escalatedToTier: 4 } : {}),
+      ...(governanceMode === "highRisk" ? { riskLevel: "High" } : {}),
       violations: governanceMode === "deny" ? ["Policy denies activation"] : [],
       constraints: governanceMode === "skipped" ? ["SkippedRuleMissingContext:rule-1"] : [],
       matchedRules: []
     });
+  });
+  authority.post("/policy-redirect-target", (_req, res) => {
+    policyRedirectsFollowed++;
+    res.json({ allowed: true, effectiveTier: 2, requiredTier: 0, reasons: [] });
   });
   authority.get("/authority/eligible-approvers", (req, res) => {
     assert.equal(req.header("x-api-key"), "authority-test-key");
@@ -1475,6 +1483,110 @@ test("requisition detail exposes reviewed operational fields only to authorized 
     assert.equal((await invoke()).status, 503);
   } finally {
     readMode = "allow";
+  }
+});
+
+test("requisition creation is governed, attributed and idempotent through REST and MCP", async () => {
+  const input = { department: "Finance", currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" };
+  const body = { functionName: "p2p_create_requisition", input, idempotencyKey: "creation-test" };
+  const invoke = (value: unknown = body, actor = employeeId) => request(meshApp).post("/mesh/mcp-v2/invoke")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(actor)}`).send(value);
+  const count = () => (db.prepare("SELECT COUNT(*) AS count FROM mcp_requisition_creation").get() as { count: number }).count;
+  const initial = count();
+  try {
+    checked = [];
+    governanceChecked = [];
+    const preview = await invoke({ ...body, dryRun: true, idempotencyKey: undefined });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.result.availability, "AVAILABLE");
+    assert.equal(count(), initial);
+    assert.equal(checked[1].action, "create");
+    assert.equal(checked[1].actorId, employeeId);
+    assert.deepEqual(checked[1].context, {
+      requesterId: employeeId, resourceType: "requisition", amount: 0, ...input, currency: "USD"
+    });
+    assert.deepEqual(governanceChecked[0].context, checked[1].context);
+    assert.equal((await invoke({ ...body, idempotencyKey: undefined })).status, 400);
+    assert.equal((await invoke({ ...body, input: { ...input, requester: "someone-else" } })).status, 400);
+    assert.equal((await invoke({ ...body, input: { ...input, currencyCode: "usd" } })).status, 400);
+    assert.equal((await invoke({ ...body, input: { ...input, neededByDate: "not-a-date" } })).status, 400);
+    assert.equal((await invoke({ ...body, input: { ...input, legalEntityId: "missing" } })).status, 404);
+    assert.equal((await invoke(body, "EMP-1")).status, 409);
+    readMode = "denied";
+    assert.equal((await invoke()).status, 403);
+    readMode = "redirect";
+    assert.equal((await invoke()).status, 503);
+    readMode = "allow";
+    for (const [testMode, status] of [["tier0", 403], ["denied", 403], ["contradictory", 403], ["error", 503], ["malformed", 502], ["redirect", 503]] as const) {
+      mode = testMode;
+      assert.equal((await invoke()).status, status, testMode);
+    }
+    mode = "allow";
+    for (const [testMode, status] of [
+      ["approval", 503], ["escalation", 503], ["highRisk", 503], ["deny", 403],
+      ["error", 503], ["malformed", 502], ["invalid", 502], ["skipped", 503], ["redirect", 503]
+    ] as const) {
+      governanceMode = testMode;
+      assert.equal((await invoke()).status, status, testMode);
+      if (testMode === "highRisk") {
+        assert.equal((await invoke({ ...body, dryRun: true })).body.result.availability, "NEEDS_APPROVAL");
+      }
+    }
+    governanceMode = "allow";
+    assert.equal(policyRedirectsFollowed, 0);
+    assert.equal(count(), initial);
+    const [first, concurrent] = await Promise.all([invoke(), invoke()]);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(concurrent.status, 200, JSON.stringify(concurrent.body));
+    assert.deepEqual(first.body.result, concurrent.body.result);
+    assert.equal(first.body.result.status, "EXECUTED");
+    const id = first.body.result.requisitionId as string;
+    assert.equal(count(), initial + 1);
+    assert.deepEqual(db.prepare("SELECT requester, state, total_amount FROM p2p_requisition WHERE requisition_id = ?").get(id),
+      { requester: employeeId, state: "Draft", total_amount: 0 });
+    assert.deepEqual(db.prepare("SELECT requester_id, requisition_id FROM mcp_requisition_creation WHERE requisition_id = ?").get(id),
+      { requester_id: employeeId, requisition_id: id });
+    const event = db.prepare("SELECT actor, governance_json FROM event WHERE entity_id = ? AND event_type = 'requisition.created'").get(id) as
+      { actor: string; governance_json: string };
+    assert.equal(JSON.parse(event.actor).id, employeeId);
+    assert.equal(JSON.parse(event.governance_json).mcp.viaMcp, true);
+    assert.equal(JSON.parse(event.governance_json).mcp.decisionSnapshot.authority.allowed, true);
+    mode = "denied";
+    assert.deepEqual((await invoke()).body.result, first.body.result);
+    mode = "allow";
+    assert.equal((await invoke({ ...body, input: { ...input, department: "Other" } })).status, 409);
+    const rpc = (args: unknown) => request(meshApp).post("/mesh/mcp-v2/rpc").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token(employeeId)}`).set("MCP-Protocol-Version", "2025-06-18")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: body.functionName, arguments: args } });
+    const rpcResult = await rpc({ ...input, idempotencyKey: "creation-rpc" });
+    assert.equal(rpcResult.status, 200, JSON.stringify(rpcResult.body));
+    assert.equal(rpcResult.body.result.structuredContent.status, "EXECUTED");
+    assert.equal((await rpc(input)).body.error.code, -32602);
+    assert.equal((await rpc({ ...input, dryRun: true })).body.result.structuredContent.availability, "AVAILABLE");
+  } finally {
+    mode = "allow";
+    readMode = "allow";
+    governanceMode = "allow";
+  }
+});
+
+test("requisition creation rolls back its record and event if provenance persistence fails", async () => {
+  const count = () => (db.prepare("SELECT COUNT(*) AS count FROM p2p_requisition").get() as { count: number }).count;
+  const events = () => (db.prepare("SELECT COUNT(*) AS count FROM event WHERE event_type = 'requisition.created'").get() as { count: number }).count;
+  const before = { requisitions: count(), events: events() };
+  db.exec(`CREATE TEMP TRIGGER fail_mcp_requisition_creation BEFORE INSERT ON mcp_requisition_creation
+    BEGIN SELECT RAISE(ABORT, 'provenance test failure'); END`);
+  try {
+    const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token(employeeId)}`).send({
+        functionName: "p2p_create_requisition",
+        input: { department: "Finance", currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" },
+        idempotencyKey: "creation-rollback"
+      });
+    assert.equal(result.status, 500);
+    assert.deepEqual({ requisitions: count(), events: events() }, before);
+  } finally {
+    db.exec("DROP TRIGGER fail_mcp_requisition_creation");
   }
 });
 
@@ -2927,6 +3039,16 @@ test("Mesh rejects a malformed success from Foundation", async () => {
   const fake = express();
   fake.use(express.json());
   fake.post("/api/v1/mcp/v2/invoke", (req, res) => {
+    if (req.body.functionName === "p2p_create_requisition") {
+      const department = req.body.input.department as string;
+      return res.json({ functionName: req.body.functionName, result: req.body.dryRun ? {
+        status: "DRY_RUN", availability: department === "wrong-decision" ? "AVAILABLE" : "NEEDS_APPROVAL",
+        authority: { allowed: true, effectiveTier: 2, requiredTier: 1, reasons: [] },
+        governance: { allowed: true, requiresApproval: false, riskLevel: "High", violations: [], constraints: [], matchedRules: [] }
+      } : {
+        status: "EXECUTED", requisitionId: "REQ-TEST", ...(department === "leak" ? { requester: "PRIVATE" } : {})
+      } });
+    }
     if (req.body.functionName === "p2p_submit_requisition") {
       const id = req.body.input.requisitionId as string;
       return res.json({ functionName: req.body.functionName, result: {
@@ -3044,6 +3166,18 @@ test("Mesh rejects a malformed success from Foundation", async () => {
       .send({ functionName: "h2r_find_position", input: { text: "MCP Analyst" } });
     assert.equal(result.status, 502);
     assert.equal(result.body.title, "invalid_foundation_response");
+    for (const [department, dryRun, status] of [
+      ["wrong-decision", true, 502], ["valid", true, 200], ["leak", false, 502], ["valid", false, 200]
+    ] as const) {
+      const creation = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+        .set("Authorization", `Bearer ${token("EMP-1")}`).send({
+          functionName: "p2p_create_requisition",
+          input: { department, currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" },
+          dryRun, idempotencyKey: "create-key"
+        });
+      assert.equal(creation.status, status, department);
+      assert.equal(JSON.stringify(creation.body).includes("PRIVATE"), false);
+    }
     for (const id of ["wrong-id", "enabled", "wrong-decision", "valid"]) {
       const preview = await request(app).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
         .set("Authorization", `Bearer ${token("EMP-1")}`)
@@ -3172,7 +3306,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
     "erp_get_approval", "erp_get_approval_status",
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
-  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition").sort());
+  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition").sort());
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 15, method: "tools/list" });
@@ -3184,10 +3318,13 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 16, method: "tools/list" });
   assert.equal(requisitionCatalog.status, 200);
   assert.deepEqual(requisitionCatalog.body.result.tools.map((tool: { name: string }) => tool.name).sort(),
-    ["p2p_find_requisition", "p2p_get_requisition", "p2p_submit_requisition"]);
+    ["p2p_create_requisition", "p2p_find_requisition", "p2p_get_requisition", "p2p_submit_requisition"]);
   const requisitionGet = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_get_requisition");
   assert.deepEqual(Object.keys(requisitionGet.inputSchema.properties), ["id"]);
   assert.equal(requisitionGet.inputSchema.additionalProperties, false);
+  const requisitionCreate = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_create_requisition");
+  assert.equal(requisitionCreate.inputSchema.properties.requester, undefined);
+  assert.equal(requisitionCreate.inputSchema.additionalProperties, false);
   const requisitionSubmit = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_submit_requisition");
   assert.deepEqual(requisitionSubmit.inputSchema.required, ["requisitionId", "dryRun"]);
   assert.equal(requisitionSubmit.inputSchema.properties.dryRun.const, true);

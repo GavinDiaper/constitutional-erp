@@ -46,6 +46,7 @@ export async function postPolicy(url: string | undefined, apiKey: string, engine
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": apiKey },
       body: JSON.stringify(body),
+      redirect: "error",
       signal: AbortSignal.timeout(10_000)
     });
   } catch (error) {
