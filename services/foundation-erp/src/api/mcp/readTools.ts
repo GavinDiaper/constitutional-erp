@@ -438,6 +438,21 @@ export function findAccountSegmentValueForMcpV2(input: { text: string; limit?: n
   };
 }
 
+export function findCoaCombinationRuleForMcpV2(input: { text: string; limit?: number }) {
+  const entry = getReadModelEntry("r2r_coa_combination_rule");
+  if (!entry || entry.domain !== "r2r" || entry.entity !== "coa_combination_rule" ||
+      entry.primaryKey !== "rule_id") {
+    throw new HttpError(503, "mcp_tool_not_ready", "R2R COA combination-rule lookup contract is unavailable");
+  }
+  return findHandler({
+    ...entry,
+    labelColumns: ["name"],
+    searchColumns: ["rule_id", "name"],
+    stateColumn: undefined,
+    excludeColumns: [...entry.excludeColumns, "description", "is_active", "created_at", "updated_at"]
+  })(input);
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {
