@@ -67,7 +67,7 @@ const nextStepsResultSchema = z.object({
       : step.eligibleApprovers.length === 0 && !step.eligibleApproversTruncated);
 });
 const lookupResultSchema = z.object({
-  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_authority_rule", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "o2c_contract", "o2c_contract_version", "o2c_quote", "o2c_quote_line", "o2c_sales_order", "o2c_sales_order_line", "o2c_invoice", "o2c_invoice_line", "o2c_payment", "o2c_shipment", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
+  table: z.enum(["h2r_employee", "h2r_assignment", "h2r_employee_skill", "h2r_employee_availability", "h2r_employee_cost_rate", "h2r_labor_rate_card", "h2r_timesheet", "h2r_timesheet_import_batch", "h2r_timesheet_line", "h2r_credential", "h2r_authority_rule", "h2r_vendor_rate", "h2r_contractor_accrual", "p2p_supplier", "p2p_requisition", "p2p_requisition_line", "p2p_purchase_order", "p2p_purchase_order_line", "p2p_goods_receipt", "p2p_supplier_invoice", "p2p_supplier_invoice_timesheet_accrual", "p2p_ap_payment", "o2c_customer", "o2c_contract", "o2c_contract_version", "o2c_quote", "o2c_quote_line", "o2c_sales_order", "o2c_sales_order_line", "o2c_invoice", "o2c_invoice_line", "o2c_payment", "o2c_shipment", "r2r_account_segment_value", "r2r_legal_entity", "inv_sku", "inv_organization", "inv_bin", "proj_project", "proj_wbs_element"]),
   query: z.string(),
   candidates: z.array(z.object({
     id: z.string().min(1), label: z.string().min(1), score: z.number().min(0).max(1)
@@ -109,6 +109,7 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       invocation.functionName === "o2c_find_invoice_line" ||
       invocation.functionName === "o2c_find_payment" ||
       invocation.functionName === "o2c_find_shipment" ||
+      invocation.functionName === "r2r_find_account_segment_value" ||
       invocation.functionName === "inv_find_sku" || invocation.functionName === "inv_find_organization" ||
       invocation.functionName === "inv_find_bin" || invocation.functionName === "proj_find_project" ||
       invocation.functionName === "proj_find_wbs_element" || invocation.functionName === "h2r_find_employee_skill" ||
@@ -159,6 +160,7 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
       o2c_find_invoice_line: "o2c_invoice_line",
       o2c_find_payment: "o2c_payment",
       o2c_find_shipment: "o2c_shipment",
+      r2r_find_account_segment_value: "r2r_account_segment_value",
       r2r_find_legal_entity: "r2r_legal_entity",
       inv_find_sku: "inv_sku",
       inv_find_organization: "inv_organization",
@@ -289,6 +291,7 @@ const rpcToolDomains = {
   o2c_find_invoice_line: ["o2c", "InvoiceLine"],
   o2c_find_payment: ["o2c", "Payment"],
   o2c_find_shipment: ["o2c", "Shipment"],
+  r2r_find_account_segment_value: ["r2r", "AccountSegmentValue"],
   r2r_find_legal_entity: ["r2r", "LegalEntity"],
   inv_find_sku: ["inv", "Sku"],
   inv_find_organization: ["inv", "Organization"],
@@ -318,9 +321,9 @@ function validateRpcResponse(
   } else if (request.method === "tools/list") {
     const catalog = z.object({
       tools: z.array(z.object({
-        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_shipment", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
+        name: z.enum(["h2r_activate_assignment", "h2r_find_position", "h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_shipment", "r2r_find_account_segment_value", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element", "erp_get_my_work", "erp_get_next_steps"]),
         description: z.string(), inputSchema: z.object({ type: z.literal("object") }).passthrough()
-      }).strict()).max(43)
+      }).strict()).max(44)
     }).strict().safeParse(parsed.data.result);
     if (!catalog.success || new Set(catalog.data.tools.map((tool) => tool.name)).size !== catalog.data.tools.length ||
         catalog.data.tools.some((tool) => {

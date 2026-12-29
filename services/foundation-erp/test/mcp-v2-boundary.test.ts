@@ -1169,6 +1169,43 @@ test("O2C shipment lookup exposes only shipment ID and tracking candidates", asy
   }
 });
 
+test("R2R account-segment-value lookup exposes only segment value candidates", async () => {
+  const timestamp = new Date().toISOString();
+  const accountId = `ACC-SEGMENT-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO r2r_account
+    (account_id, account_code, account_name, account_type, created_at, updated_at)
+    VALUES (?, 'PRIVATE-SEGMENT-ACCOUNT', 'PRIVATE-SEGMENT-ACCOUNT-NAME', 'Asset', ?, ?)`)
+    .run(accountId, timestamp, timestamp);
+  const definitionId = `SEGMENT-DEF-MCP-${randomUUID()}`;
+  db.prepare(`INSERT INTO r2r_coa_segment_definition
+    (segment_definition_id, code, name, sort_order, is_required, created_at, updated_at)
+    VALUES (?, 'PRIVATE-CODE', 'PRIVATE-SEGMENT-NAME', 1, 1, ?, ?)`)
+    .run(definitionId, timestamp, timestamp);
+  db.prepare(`INSERT INTO r2r_account_segment_value
+    (account_id, segment_definition_id, segment_value, created_at, updated_at)
+    VALUES (?, ?, 'PRIVATE-SEGMENT-VALUE', ?, ?)`)
+    .run(accountId, definitionId, timestamp, timestamp);
+
+  const body = { functionName: "r2r_find_account_segment_value", input: { text: "PRIVATE-SEGMENT-VALUE" } };
+  checked = [];
+  const result = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-SEGMENT-VALUE")}`).send(body);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.result.candidates, [
+    { id: "PRIVATE-SEGMENT-VALUE", label: "PRIVATE-SEGMENT-VALUE", score: 1 }
+  ]);
+  assert.equal(result.body.result.resolved, "PRIVATE-SEGMENT-VALUE");
+  assert.deepEqual(checked, [{
+    actorId: "EMP-SEGMENT-VALUE", action: "read", domain: "R2R",
+    context: { requesterId: "EMP-SEGMENT-VALUE", resourceType: "account_segment_value" }
+  }]);
+  const serialized = JSON.stringify(result.body.result);
+  for (const privateValue of [accountId, definitionId, "PRIVATE-SEGMENT-ACCOUNT",
+    "PRIVATE-SEGMENT-ACCOUNT-NAME", "PRIVATE-CODE", "PRIVATE-SEGMENT-NAME", timestamp]) {
+    assert.equal(serialized.includes(privateValue), false, privateValue);
+  }
+});
+
 test("requisition lookup enforces P2P authority and exposes only requisition IDs", async () => {
   const requisitionId = `REQ-MCP-${randomUUID()}`;
   const timestamp = new Date().toISOString();
@@ -2494,7 +2531,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
     if (req.body.functionName === "h2r_activate_assignment") {
       return res.json({ functionName: req.body.functionName, result: { status: "PROPOSED" } });
     }
-    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_shipment", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
+    if (["h2r_find_employee", "h2r_find_assignment", "h2r_find_employee_skill", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_labor_rate_card", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_credential", "h2r_find_authority_rule", "h2r_find_vendor_rate", "h2r_find_contractor_accrual", "p2p_find_supplier", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_goods_receipt", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "p2p_find_ap_payment", "o2c_find_customer", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_shipment", "r2r_find_account_segment_value", "r2r_find_legal_entity", "inv_find_sku", "inv_find_organization", "inv_find_bin", "proj_find_project", "proj_find_wbs_element"].includes(req.body.functionName)) {
       const text = req.body.input.text as string;
       const table = req.body.functionName === "h2r_find_employee" ? "h2r_employee"
         : req.body.functionName === "h2r_find_assignment" ? "h2r_assignment"
@@ -2529,6 +2566,7 @@ test("Mesh rejects a malformed success from Foundation", async () => {
           : req.body.functionName === "o2c_find_invoice_line" ? "o2c_invoice_line"
           : req.body.functionName === "o2c_find_payment" ? "o2c_payment"
           : req.body.functionName === "o2c_find_shipment" ? "o2c_shipment"
+            : req.body.functionName === "r2r_find_account_segment_value" ? "r2r_account_segment_value"
             : req.body.functionName === "r2r_find_legal_entity" ? "r2r_legal_entity"
               : req.body.functionName === "inv_find_sku" ? "inv_sku"
                 : req.body.functionName === "inv_find_organization" ? "inv_organization"
@@ -2683,7 +2721,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   const listing = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
-    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_legal_entity"
+    "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_legal_entity"
   ]);
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
@@ -2787,6 +2825,11 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 58, method: "tools/list" });
   assert.equal(shipmentCatalog.status, 200);
   assert.deepEqual(shipmentCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["o2c_find_shipment"]);
+  const segmentCatalog = await request(meshApp).post(`${endpoint}?domain=r2r&entity=account_segment_value`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
+    .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 59, method: "tools/list" });
+  assert.equal(segmentCatalog.status, 200);
+  assert.deepEqual(segmentCatalog.body.result.tools.map((tool: { name: string }) => tool.name), ["r2r_find_account_segment_value"]);
   const legalEntityCatalog = await request(meshApp).post(`${endpoint}?domain=r2r&entity=legalentity`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 21, method: "tools/list" });
@@ -3079,6 +3122,7 @@ test("Mesh rejects invalid protocol responses and mismatched tool data", async (
       : req.body.params?.name === "o2c_find_invoice_line" ? "o2c_invoice_line"
       : req.body.params?.name === "o2c_find_payment" ? "o2c_payment"
       : req.body.params?.name === "o2c_find_shipment" ? "o2c_shipment"
+      : req.body.params?.name === "r2r_find_account_segment_value" ? "r2r_account_segment_value"
         : req.body.params?.name === "r2r_find_legal_entity" ? "r2r_legal_entity"
           : req.body.params?.name === "inv_find_sku" ? "inv_sku"
             : req.body.params?.name === "inv_find_organization" ? "inv_organization"

@@ -400,6 +400,44 @@ export function findShipmentForMcpV2(input: { text: string; limit?: number }) {
   })(input);
 }
 
+export function findAccountSegmentValueForMcpV2(input: { text: string; limit?: number }) {
+  const text = input.text.trim();
+  if (!text) throw new HttpError(400, "invalid_input", "Provide non-empty search text");
+  const tokens = text.split(/\s+/).filter(Boolean);
+  const searchColumns = ["segment_value", "segment_definition_id"];
+  const where = tokens.map(() =>
+    `(${searchColumns.map((column) => `CAST(${quote(column)} AS TEXT) LIKE ? ESCAPE '\\'`).join(" OR ")})`
+  ).join(" AND ");
+  const params = tokens.flatMap((token) => {
+    const pattern = `%${token.replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
+    return searchColumns.map(() => pattern);
+  });
+  const rows = db.prepare(
+    `SELECT segment_value, segment_definition_id
+     FROM r2r_account_segment_value
+     WHERE ${where}
+     LIMIT ${MAX_FIND_CANDIDATES + 1}`
+  ).all(...params) as Array<{ segment_value: string; segment_definition_id: string }>;
+  const truncated = rows.length > MAX_FIND_CANDIDATES;
+  const scored = rows.slice(0, MAX_FIND_CANDIDATES).map((row) => ({
+    id: row.segment_value,
+    label: row.segment_value,
+    score: row.segment_value.toLowerCase() === text.toLowerCase() ? 1
+      : row.segment_definition_id.toLowerCase() === text.toLowerCase() ? 0.85
+      : 0.4
+  })).sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
+  const limit = input.limit ?? 10;
+  const candidates = scored.slice(0, limit);
+  const ambiguous = scored.length > 1 || truncated;
+  return {
+    table: "r2r_account_segment_value",
+    query: input.text,
+    candidates,
+    ambiguous,
+    resolved: scored.length === 1 && !truncated ? scored[0].id : undefined
+  };
+}
+
 export function findLegalEntityForMcpV2(input: { text: string; limit?: number }) {
   const entry = getReadModelEntry("r2r_legal_entity");
   if (!entry || entry.domain !== "r2r" || entry.entity !== "legal_entity" || entry.primaryKey !== "legal_entity_id") {

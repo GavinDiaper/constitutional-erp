@@ -179,6 +179,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Find O2C payments by payment ID or state. Returns minimal candidates; invoice, amount, receive time, version and timestamps are excluded."
             : tool.name === "o2c_find_shipment"
             ? "Find O2C shipments by shipment ID, tracking number or state. Returns minimal candidates; order, ship date, carrier, version and timestamps are excluded."
+            : tool.name === "r2r_find_account_segment_value"
+            ? "Find R2R account segment values by value or segment-definition ID. Returns minimal candidates; account links and timestamps are excluded."
             : tool.name === "r2r_find_legal_entity"
             ? "Find legal entities by name or ID. Returns minimal candidates; ambiguous matches are never resolved automatically."
             : tool.name === "inv_find_sku"
