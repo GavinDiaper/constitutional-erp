@@ -39,6 +39,8 @@ p2p_submit_requisition requisitionId
 p2p_approve_requisition requisitionId
 p2p_reject_requisition requisitionId
 p2p_add_requisition_line requisitionId,description,quantity,unitPrice,taxCodeId,countryCode
+p2p_update_requisition_line requisitionId,requisitionLineId,description,quantity,unitPrice,expectedVersion
+p2p_remove_requisition_line requisitionId,requisitionLineId,expectedVersion
 p2p_add_po_line poId,description,quantity,unitPrice
 p2p_cancel_requisition requisitionId
 p2p_convert_requisition_to_po requisitionId,supplierId,legalEntityId
@@ -163,6 +165,8 @@ const requiredByTool: Record<string, string[]> = {
   o2c_register_payment: ["invoiceId", "amount", "currencyCode", "method", "paymentDate"],
   p2p_create_requisition: ["requester", "department", "currencyCode"],
   p2p_add_requisition_line: ["requisitionId", "description", "quantity", "unitPrice"],
+  p2p_update_requisition_line: ["requisitionId", "requisitionLineId", "description", "quantity", "unitPrice", "expectedVersion"],
+  p2p_remove_requisition_line: ["requisitionId", "requisitionLineId", "expectedVersion"],
   p2p_add_po_line: ["poId", "description", "quantity", "unitPrice"],
   p2p_convert_requisition_to_po: ["requisitionId", "supplierId", "legalEntityId"],
   p2p_create_supplier: ["supplierName"],
@@ -234,6 +238,8 @@ const lifecycle: Record<string, { table: string; idField: string; from: string[]
   o2c_cancel_ar_payment: { table: "o2c_payment", idField: "paymentId", from: ["Received", "Applied"] },
   o2c_cancel_shipment: { table: "o2c_shipment", idField: "shipmentId", from: ["Planned", "Shipped"] },
   p2p_add_requisition_line: { table: "p2p_requisition", idField: "requisitionId", from: ["Draft"] },
+  p2p_update_requisition_line: { table: "p2p_requisition", idField: "requisitionId", from: ["Draft"] },
+  p2p_remove_requisition_line: { table: "p2p_requisition", idField: "requisitionId", from: ["Draft"] },
   p2p_add_po_line: { table: "p2p_purchase_order", idField: "poId", from: ["Draft"] },
   p2p_submit_requisition: { table: "p2p_requisition", idField: "requisitionId", from: ["Draft"] },
   p2p_approve_requisition: { table: "p2p_requisition", idField: "requisitionId", from: ["Submitted"] },

@@ -53,7 +53,7 @@ import {
   rejectRequisition,
   cancelRequisition
 } from "../../domain/p2p/requisition/requisitionService";
-import { addRequisitionLine } from "../../domain/p2p/requisition/requisitionLineService";
+import { addRequisitionLine, updateRequisitionLine, removeRequisitionLine } from "../../domain/p2p/requisition/requisitionLineService";
 import { addPurchaseOrderLine } from "../../domain/p2p/purchaseOrder/purchaseOrderLineService";
 import { createSupplier, activateSupplier, suspendSupplier } from "../../domain/p2p/supplier/supplierService";
 import {
@@ -214,6 +214,8 @@ const catalogHandlers: Record<string, McpCatalogHandler> = {
   p2p_approve_requisition: (input, actor) => approveRequisition(input.requisitionId, actor),
   p2p_reject_requisition: (input, actor) => rejectRequisition(input.requisitionId, actor),
   p2p_add_requisition_line: (input, actor) => addRequisitionLine({ requisitionId: input.requisitionId, description: input.description, quantity: Number(input.quantity), unitPrice: Number(input.unitPrice), taxCodeId: input.taxCodeId, countryCode: input.countryCode }, actor),
+  p2p_update_requisition_line: (input, actor) => updateRequisitionLine({ requisitionId: input.requisitionId, requisitionLineId: input.requisitionLineId, description: input.description, quantity: Number(input.quantity), unitPrice: Number(input.unitPrice) }, actor),
+  p2p_remove_requisition_line: (input, actor) => removeRequisitionLine({ requisitionId: input.requisitionId, requisitionLineId: input.requisitionLineId }, actor),
   p2p_add_po_line: (input, actor) => addPurchaseOrderLine({ poId: input.poId, description: input.description, quantity: Number(input.quantity), unitPrice: Number(input.unitPrice) }, actor),
   p2p_cancel_requisition: (input, actor) => cancelRequisition(input.requisitionId, actor),
   p2p_convert_requisition_to_po: (input, actor) => createPurchaseOrderFromRequisition({ requisitionId: input.requisitionId, supplierId: input.supplierId, legalEntityId: input.legalEntityId }, actor),

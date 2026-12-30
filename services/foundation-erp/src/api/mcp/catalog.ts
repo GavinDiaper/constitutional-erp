@@ -111,6 +111,45 @@ export const mcpCatalog: McpFunctionDef[] = [
       }
     }
   },
+  {
+    name: "p2p_update_requisition_line",
+    domain: "p2p",
+    entity: "Requisition",
+    action: "updateLine",
+    description: "Update a line on a Draft requisition",
+    riskLevel: "Low",
+    governanceTag: "P2P.Requisition.UpdateLine",
+    inputSchema: {
+      type: "object",
+      required: ["requisitionId", "requisitionLineId", "description", "quantity", "unitPrice", "expectedVersion"],
+      properties: {
+        requisitionId: { type: "string", description: "Draft requisition id" },
+        requisitionLineId: { type: "string", description: "Draft requisition line id" },
+        description: { type: "string", description: "Updated line description" },
+        quantity: { type: "number", description: "Quantity (> 0)" },
+        unitPrice: { type: "number", description: "Unit price (>= 0)" },
+        expectedVersion: { type: "integer", description: "Exact requisition version" }
+      }
+    }
+  },
+  {
+    name: "p2p_remove_requisition_line",
+    domain: "p2p",
+    entity: "Requisition",
+    action: "removeLine",
+    description: "Remove a line from a Draft requisition",
+    riskLevel: "Low",
+    governanceTag: "P2P.Requisition.RemoveLine",
+    inputSchema: {
+      type: "object",
+      required: ["requisitionId", "requisitionLineId", "expectedVersion"],
+      properties: {
+        requisitionId: { type: "string", description: "Draft requisition id" },
+        requisitionLineId: { type: "string", description: "Draft requisition line id" },
+        expectedVersion: { type: "integer", description: "Exact requisition version" }
+      }
+    }
+  },
   { name: "p2p_submit_requisition", domain: "p2p", entity: "Requisition", action: "submit", description: "Submit a Draft requisition for approval", riskLevel: "Low", governanceTag: "P2P.Requisition.Submit" },
   { name: "p2p_approve_requisition", domain: "p2p", entity: "Requisition", action: "approve", description: "Approve a Submitted requisition", riskLevel: "Medium", governanceTag: "P2P.Requisition.Approve" },
   { name: "p2p_reject_requisition", domain: "p2p", entity: "Requisition", action: "reject", description: "Reject a Submitted requisition", riskLevel: "Low", governanceTag: "P2P.Requisition.Reject" },

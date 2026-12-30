@@ -1649,6 +1649,67 @@ test("requisition line addition is governed, versioned, idempotent and requester
   }
 });
 
+test("requisition line update and removal are versioned, idempotent and requester-bound", async () => {
+  const creation = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_create_requisition",
+      input: { department: "Finance", currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" },
+      idempotencyKey: "mutation-parent"
+    });
+  assert.equal(creation.status, 200, JSON.stringify(creation.body));
+  const requisitionId = creation.body.result.requisitionId as string;
+  const added = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_add_requisition_line",
+      input: { requisitionId, expectedVersion: 1, description: "Original", quantity: 2, unitPrice: 25 },
+      idempotencyKey: "mutation-add"
+    });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  const lineId = added.body.result.requisitionLineId as string;
+  const version = added.body.result.version as number;
+  const updateBody = {
+    functionName: "p2p_update_requisition_line",
+    input: { requisitionId, requisitionLineId: lineId, expectedVersion: version, description: "Updated", quantity: 1, unitPrice: 40 },
+    idempotencyKey: "mutation-update"
+  };
+  const invokeUpdate = (value: unknown = updateBody) => request(meshApp).post("/mesh/mcp-v2/invoke")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(employeeId)}`).send(value);
+  const preview = await invokeUpdate({ ...updateBody, dryRun: true, idempotencyKey: undefined });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.equal(preview.body.result.availability, "AVAILABLE");
+  assert.equal(preview.body.result.preview.projectedTotal, 40);
+  assert.equal((await invokeUpdate({ ...updateBody, input: { ...updateBody.input, quantity: 0 } })).status, 400);
+  assert.equal((await invokeUpdate({ ...updateBody, input: { ...updateBody.input, expectedVersion: version + 1 } })).status, 409);
+  assert.equal((await invokeUpdate({ ...updateBody, idempotencyKey: undefined })).status, 400);
+  const updated = await invokeUpdate();
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  const updatedRetry = await invokeUpdate();
+  assert.equal(updatedRetry.status, 200, JSON.stringify(updatedRetry.body));
+  assert.deepEqual(updated.body.result, updatedRetry.body.result);
+  assert.equal(updated.body.result.version, version + 1);
+  assert.equal(updated.body.result.totalAmount, 40);
+  const updatedVersion = updated.body.result.version as number;
+  const removeBody = {
+    functionName: "p2p_remove_requisition_line",
+    input: { requisitionId, requisitionLineId: lineId, expectedVersion: updatedVersion },
+    idempotencyKey: "mutation-remove"
+  };
+  const invokeRemove = (value: unknown = removeBody) => request(meshApp).post("/mesh/mcp-v2/invoke")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(employeeId)}`).send(value);
+  const removePreview = await invokeRemove({ ...removeBody, dryRun: true, idempotencyKey: undefined });
+  assert.equal(removePreview.status, 200, JSON.stringify(removePreview.body));
+  assert.equal(removePreview.body.result.availability, "AVAILABLE");
+  assert.equal(removePreview.body.result.preview.projectedTotal, 0);
+  const removed = await invokeRemove();
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(removed.body.result.version, updatedVersion + 1);
+  assert.equal(removed.body.result.totalAmount, 0);
+  assert.equal((await invokeRemove()).body.result.requisitionLineId, lineId);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM p2p_requisition_line WHERE requisition_line_id = ?").get(lineId).count, 0);
+  assert.equal((await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token("EMP-1")}`).send(removeBody)).status, 409);
+});
+
 test("requisition creation rolls back its record and event if provenance persistence fails", async () => {
   const count = () => (db.prepare("SELECT COUNT(*) AS count FROM p2p_requisition").get() as { count: number }).count;
   const events = () => (db.prepare("SELECT COUNT(*) AS count FROM event WHERE event_type = 'requisition.created'").get() as { count: number }).count;
@@ -3415,7 +3476,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
     "erp_get_approval", "erp_get_approval_status",
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
-  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition", "p2p_add_requisition_line").sort());
+  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition", "p2p_add_requisition_line", "p2p_update_requisition_line", "p2p_remove_requisition_line").sort());
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 15, method: "tools/list" });
@@ -3427,7 +3488,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 16, method: "tools/list" });
   assert.equal(requisitionCatalog.status, 200);
   assert.deepEqual(requisitionCatalog.body.result.tools.map((tool: { name: string }) => tool.name).sort(),
-    ["p2p_add_requisition_line", "p2p_create_requisition", "p2p_find_requisition", "p2p_get_requisition", "p2p_submit_requisition"]);
+    ["p2p_add_requisition_line", "p2p_create_requisition", "p2p_find_requisition", "p2p_get_requisition", "p2p_remove_requisition_line", "p2p_submit_requisition", "p2p_update_requisition_line"]);
   const requisitionGet = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_get_requisition");
   assert.deepEqual(Object.keys(requisitionGet.inputSchema.properties), ["id"]);
   assert.equal(requisitionGet.inputSchema.additionalProperties, false);
