@@ -70,6 +70,14 @@ const poSendInputSchema = z.object({
 const goodsReceiptCreateInputSchema = z.object({
   poId: z.string().min(1), expectedPoVersion: z.number().int().positive().safe()
 }).strict();
+const goodsReceiptReceiveInputSchema = z.object({
+  receiptId: z.string().min(1),
+  expectedReceiptVersion: z.number().int().positive().safe(),
+  expectedPoVersion: z.number().int().positive().safe()
+}).strict();
+const goodsReceiptAcceptInputSchema = goodsReceiptReceiveInputSchema.extend({
+  isPartial: z.boolean()
+}).strict();
 const policyAuthoritySchema = z.object({
   allowed: z.boolean(), effectiveTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5),
   reasons: z.array(z.string())
@@ -135,6 +143,22 @@ const goodsReceiptCreatePreviewResultSchema = z.object({
 const goodsReceiptCreateResultSchema = z.object({
   status: z.literal("EXECUTED"), poId: z.string().min(1), receiptId: z.string().min(1),
   poVersion: z.number().int().positive().safe()
+}).strict();
+const goodsReceiptMutationPreviewResultSchema = z.object({
+  status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
+  preview: z.object({
+    tool: z.enum(["p2p_goods_receipt_receive", "p2p_goods_receipt_accept"]),
+    input: z.record(z.unknown()),
+    entityType: z.literal("GoodsReceipt"), entityId: z.string().min(1), poId: z.string().min(1),
+    receiptState: z.enum(["Draft", "Received"]), targetState: z.enum(["Received", "Accepted"]),
+    poVersion: z.number().int().positive().safe(), receiptVersion: z.number().int().positive().safe(),
+    isPartial: z.boolean()
+  }).strict(), authority: policyAuthoritySchema, governance: policyGovernanceSchema.optional()
+}).strict();
+const goodsReceiptMutationResultSchema = z.object({
+  status: z.literal("EXECUTED"), receiptId: z.string().min(1), poId: z.string().min(1),
+  receiptVersion: z.number().int().positive().safe(), poVersion: z.number().int().positive().safe(),
+  state: z.enum(["Received", "Accepted"])
 }).strict();
 const requisitionCreationPreviewSchema = z.object({
   status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
@@ -272,6 +296,34 @@ const lookupResultSchema = z.object({
 type Invocation = z.infer<typeof requestSchema>;
 
 function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "p2p_goods_receipt_receive" ||
+      invocation.functionName === "p2p_goods_receipt_accept") {
+    const parameters = invocation.functionName === "p2p_goods_receipt_receive"
+      ? goodsReceiptReceiveInputSchema.safeParse(invocation.input)
+      : goodsReceiptAcceptInputSchema.safeParse(invocation.input);
+    if (!parameters.success) throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid goods receipt mutation");
+    if (invocation.dryRun === true) {
+      const result = goodsReceiptMutationPreviewResultSchema.safeParse(value);
+      if (!result.success || result.data.preview.entityId !== parameters.data.receiptId ||
+          result.data.preview.tool !== invocation.functionName ||
+          result.data.preview.receiptVersion !== parameters.data.expectedReceiptVersion ||
+          result.data.preview.poVersion !== parameters.data.expectedPoVersion) {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid goods receipt mutation preview");
+      }
+      if (invocation.functionName === "p2p_goods_receipt_accept" &&
+          result.data.preview.isPartial !== (parameters.data as z.infer<typeof goodsReceiptAcceptInputSchema>).isPartial) {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid partial-receipt preview");
+      }
+      return result.data;
+    }
+    const result = goodsReceiptMutationResultSchema.safeParse(value);
+    if (!invocation.idempotencyKey || !result.success || result.data.receiptId !== parameters.data.receiptId ||
+        result.data.receiptVersion !== parameters.data.expectedReceiptVersion + 1 ||
+        result.data.poVersion !== parameters.data.expectedPoVersion + (invocation.functionName === "p2p_goods_receipt_accept" ? 1 : 0)) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid goods receipt mutation result");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "p2p_create_goods_receipt") {
     const parameters = goodsReceiptCreateInputSchema.safeParse(invocation.input);
     if (!parameters.success) throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid goods receipt result");
@@ -635,7 +687,8 @@ function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | 
       call.data.name === "p2p_create_requisition" || call.data.name === "p2p_add_requisition_line" ||
       call.data.name === "p2p_update_requisition_line" || call.data.name === "p2p_remove_requisition_line" ||
       call.data.name === "p2p_convert_requisition_to_po" || call.data.name === "p2p_approve_po" ||
-      call.data.name === "p2p_send_po" || call.data.name === "p2p_create_goods_receipt") {
+      call.data.name === "p2p_send_po" || call.data.name === "p2p_create_goods_receipt" ||
+      call.data.name === "p2p_goods_receipt_receive" || call.data.name === "p2p_goods_receipt_accept") {
     const { dryRun, idempotencyKey, ...input } = call.data.arguments;
     const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
     return invocation.success ? invocation.data : undefined;
@@ -670,6 +723,8 @@ const rpcToolDomains = {
   p2p_approve_po: ["p2p", "PurchaseOrder"],
   p2p_send_po: ["p2p", "PurchaseOrder"],
   p2p_create_goods_receipt: ["p2p", "GoodsReceipt"],
+  p2p_goods_receipt_receive: ["p2p", "GoodsReceipt"],
+  p2p_goods_receipt_accept: ["p2p", "GoodsReceipt"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],

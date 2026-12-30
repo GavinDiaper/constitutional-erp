@@ -1821,6 +1821,59 @@ test("Goods receipt creation is exact-versioned and idempotent", async () => {
   }
 });
 
+test("Goods receipt receive and accept are exact-versioned and idempotent", async () => {
+  const { createSupplier } = await import("../src/domain/p2p/supplier/supplierService");
+  const { createPurchaseOrder, approvePurchaseOrder, sendPurchaseOrder } =
+    await import("../src/domain/p2p/purchaseOrder/purchaseOrderService");
+  const { createGoodsReceipt } = await import("../src/domain/p2p/receipt/goodsReceiptService");
+  const supplier = createSupplier({ supplierName: "MCP Goods Receipt Mutation Supplier" });
+  const poDraft = createPurchaseOrder({
+    supplierId: supplier.supplier_id, totalAmount: 75, currencyCode: "USD", legalEntityId: "LE-SEED-DEFAULT"
+  });
+  const poApproved = approvePurchaseOrder(poDraft.po_id);
+  const poSent = sendPurchaseOrder(poApproved.po_id);
+  const receipt = createGoodsReceipt(poSent.po_id);
+  const receiveBody = {
+    functionName: "p2p_goods_receipt_receive",
+    input: { receiptId: receipt.receipt_id, expectedReceiptVersion: 1, expectedPoVersion: poSent.version },
+    idempotencyKey: "goods-receipt-receive"
+  };
+  const invokeReceive = (value: unknown = receiveBody) => request(meshApp).post("/mesh/mcp-v2/invoke")
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(employeeId)}`).send(value);
+  try {
+    const receivePreview = await invokeReceive({ ...receiveBody, dryRun: true, idempotencyKey: undefined });
+    assert.equal(receivePreview.status, 200, JSON.stringify(receivePreview.body));
+    assert.equal(receivePreview.body.result.availability, "AVAILABLE");
+    assert.equal(receivePreview.body.result.preview.targetState, "Received");
+    const [received, retry] = await Promise.all([invokeReceive(), invokeReceive()]);
+    assert.equal(received.status, 200, JSON.stringify(received.body));
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.deepEqual(received.body.result, retry.body.result);
+    assert.equal(received.body.result.state, "Received");
+    assert.equal(db.prepare("SELECT state, version FROM p2p_goods_receipt WHERE receipt_id = ?").get(receipt.receipt_id).state, "Received");
+    const acceptBody = {
+      functionName: "p2p_goods_receipt_accept",
+      input: { receiptId: receipt.receipt_id, expectedReceiptVersion: 2, expectedPoVersion: poSent.version, isPartial: true },
+      idempotencyKey: "goods-receipt-accept"
+    };
+    const invokeAccept = (value: unknown = acceptBody) => request(meshApp).post("/mesh/mcp-v2/invoke")
+      .set("x-api-key", meshKey).set("Authorization", `Bearer ${token(employeeId)}`).send(value);
+    const acceptPreview = await invokeAccept({ ...acceptBody, dryRun: true, idempotencyKey: undefined });
+    assert.equal(acceptPreview.status, 200, JSON.stringify(acceptPreview.body));
+    assert.equal(acceptPreview.body.result.preview.targetState, "Accepted");
+    assert.equal(acceptPreview.body.result.preview.isPartial, true);
+    const accepted = await invokeAccept();
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    assert.equal(accepted.body.result.state, "Accepted");
+    assert.equal(db.prepare("SELECT state FROM p2p_goods_receipt WHERE receipt_id = ?").get(receipt.receipt_id).state, "Accepted");
+    assert.equal(db.prepare("SELECT state FROM p2p_purchase_order WHERE po_id = ?").get(poSent.po_id).state, "PartiallyReceived");
+  } finally {
+    mode = "allow";
+    readMode = "allow";
+    governanceMode = "allow";
+  }
+});
+
 test("Approved purchase order send is exact-versioned and idempotent", async () => {
   const { createSupplier } = await import("../src/domain/p2p/supplier/supplierService");
   const { createPurchaseOrder, approvePurchaseOrder } = await import("../src/domain/p2p/purchaseOrder/purchaseOrderService");
@@ -3813,7 +3866,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
     "erp_get_approval", "erp_get_approval_status",
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
-  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition", "p2p_add_requisition_line", "p2p_update_requisition_line", "p2p_remove_requisition_line", "p2p_convert_requisition_to_po", "p2p_approve_po", "p2p_send_po", "p2p_create_goods_receipt").sort());
+  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition", "p2p_add_requisition_line", "p2p_update_requisition_line", "p2p_remove_requisition_line", "p2p_convert_requisition_to_po", "p2p_approve_po", "p2p_send_po", "p2p_create_goods_receipt", "p2p_goods_receipt_receive", "p2p_goods_receipt_accept").sort());
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 15, method: "tools/list" });
@@ -3855,7 +3908,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 38, method: "tools/list" });
   assert.equal(goodsReceiptCatalog.status, 200);
   assert.deepEqual(goodsReceiptCatalog.body.result.tools.map((tool: { name: string }) => tool.name).sort(),
-    ["p2p_create_goods_receipt", "p2p_find_goods_receipt"]);
+    ["p2p_create_goods_receipt", "p2p_find_goods_receipt", "p2p_goods_receipt_accept", "p2p_goods_receipt_receive"]);
   const goodsReceiptCreate = goodsReceiptCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_create_goods_receipt");
   assert.deepEqual(goodsReceiptCreate.inputSchema.required, ["poId", "expectedPoVersion"]);
   const supplierInvoiceCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier_invoice`)
