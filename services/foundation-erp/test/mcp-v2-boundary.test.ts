@@ -1778,6 +1778,87 @@ test("requisition submission creates an immutable proposal and remains Draft unt
   }
 });
 
+test("approved requisition conversion creates PO exactly once", async () => {
+  const creation = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_create_requisition",
+      input: { department: "Finance", currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" },
+      idempotencyKey: "conversion-parent"
+    });
+  assert.equal(creation.status, 200, JSON.stringify(creation.body));
+  const requisitionId = creation.body.result.requisitionId as string;
+  const addition = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_add_requisition_line",
+      input: { requisitionId, expectedVersion: 1, description: "Item", quantity: 2, unitPrice: 25 },
+      idempotencyKey: "conversion-line"
+    });
+  assert.equal(addition.status, 200, JSON.stringify(addition.body));
+  const { createSupplier } = await import("../src/domain/p2p/supplier/supplierService");
+  const supplier = createSupplier({ supplierName: "MCP Conversion Supplier" });
+  db.prepare("UPDATE p2p_requisition SET state = 'Approved', version = 3 WHERE requisition_id = ?").run(requisitionId);
+  governanceMode = "approval";
+  eligibleApprovers = ["EMP-APPROVER"];
+  const body = {
+    functionName: "p2p_convert_requisition_to_po",
+    input: { requisitionId, supplierId: supplier.supplier_id, legalEntityId: "LE-SEED-DEFAULT" },
+    idempotencyKey: "conversion-proposal"
+  };
+  const invoke = () => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send(body);
+  try {
+    const preview = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+      .set("Authorization", `Bearer ${token(employeeId)}`).send({ ...body, dryRun: true, idempotencyKey: undefined });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.result.availability, "NEEDS_APPROVAL");
+    const proposed = await invoke();
+    assert.equal(proposed.status, 200, JSON.stringify(proposed.body));
+    assert.equal(proposed.body.result.status, "PROPOSED");
+    const approvalRequestId = proposed.body.result.approvalRequestId as string;
+    const retry = await invoke();
+    assert.equal(retry.body.result.approvalRequestId, approvalRequestId);
+    const approved = await request(meshApp).post(`/mesh/mcp-approvals/${approvalRequestId}/approve`)
+      .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-APPROVER")}`);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const record = navigatorDb.prepare(
+      "SELECT proposal_json, proposal_hash FROM navigator_mcp_approval WHERE approval_request_id = ?"
+    ).get(approvalRequestId) as { proposal_json: string; proposal_hash: string };
+    const resolution = navigatorDb.prepare(
+      "SELECT resolved_by, resolved_at, required_tier FROM navigator_approval_request WHERE approval_request_id = ?"
+    ).get(approvalRequestId) as { resolved_by: string; resolved_at: string; required_tier: number };
+    const handoff = {
+      approvalRequestId, idempotencyKey: "conversion-proposal",
+      proposal: JSON.parse(record.proposal_json), proposalHash: record.proposal_hash,
+      approval: { approverId: resolution.resolved_by, approvedAt: resolution.resolved_at, requiredTier: resolution.required_tier }
+    };
+    const deliver = (payload: unknown) => {
+      const time = String(Date.now());
+      const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+      const assertion = createHmac("sha256", handoffSecret)
+        .update(JSON.stringify(["foundation-mcp-execution-v1", time, hash])).digest("hex");
+      return request(foundationApp).post("/api/v1/mcp/approved-executions")
+        .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+        .set("x-navigator-assertion-time", time).set("x-navigator-assertion-signature", assertion).send(payload);
+    };
+    const first = await deliver(handoff);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal((db.prepare("SELECT state FROM p2p_requisition WHERE requisition_id = ?").get(requisitionId) as { state: string }).state,
+      "ConvertedToPO");
+    const po = db.prepare("SELECT po_id, requisition_id, supplier_id, state, total_amount FROM p2p_purchase_order WHERE requisition_id = ?")
+      .get(requisitionId) as { po_id: string; requisition_id: string; supplier_id: string; state: string; total_amount: number };
+    assert.equal(po.requisition_id, requisitionId);
+    assert.equal(po.supplier_id, supplier.supplier_id);
+    assert.equal(po.state, "Draft");
+    assert.equal(po.total_amount, 50);
+    const second = await deliver(handoff);
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM p2p_purchase_order WHERE requisition_id = ?").get(requisitionId) as { count: number }).count, 1);
+  } finally {
+    governanceMode = "allow";
+    eligibleApprovers = ["EMP-APPROVER"];
+  }
+});
+
 test("approved requisition submission handoff submits exactly once and records approver", async () => {
   const creation = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
     .set("Authorization", `Bearer ${token(employeeId)}`).send({
@@ -3596,7 +3677,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.deepEqual(listing.body.result.tools.map((tool: { name: string }) => tool.name).sort(), [
     "erp_get_approval", "erp_get_approval_status",
     "erp_get_my_work", "erp_get_next_steps", "h2r_activate_assignment", "h2r_find_assignment", "h2r_find_authority_rule", "h2r_find_contractor_accrual", "h2r_find_credential", "h2r_find_employee", "h2r_find_employee_availability", "h2r_find_employee_cost_rate", "h2r_find_employee_skill", "h2r_find_labor_rate_card", "h2r_find_position", "h2r_find_timesheet", "h2r_find_timesheet_import_batch", "h2r_find_timesheet_line", "h2r_find_vendor_rate", "inv_find_bin", "inv_find_organization", "inv_find_sku", "o2c_find_contract", "o2c_find_contract_version", "o2c_find_customer", "o2c_find_invoice", "o2c_find_invoice_line", "o2c_find_payment", "o2c_find_quote", "o2c_find_quote_line", "o2c_find_sales_order", "o2c_find_sales_order_line", "o2c_find_shipment", "p2p_find_ap_payment", "p2p_find_goods_receipt", "p2p_find_purchase_order", "p2p_find_purchase_order_line", "p2p_find_requisition", "p2p_find_requisition_line", "p2p_find_supplier", "p2p_find_supplier_invoice", "p2p_find_supplier_invoice_timesheet_accrual", "proj_find_project", "proj_find_wbs_element", "r2r_find_account_segment_value", "r2r_find_coa_combination_rule", "r2r_find_coa_combination_rule_condition", "r2r_find_coa_segment_definition", "r2r_find_legal_entity"
-  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition", "p2p_add_requisition_line", "p2p_update_requisition_line", "p2p_remove_requisition_line").sort());
+  ].concat("p2p_get_requisition", "p2p_list_requisition_lines", "p2p_submit_requisition", "p2p_create_requisition", "p2p_add_requisition_line", "p2p_update_requisition_line", "p2p_remove_requisition_line", "p2p_convert_requisition_to_po").sort());
   const supplierCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=supplier`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 15, method: "tools/list" });
@@ -3608,7 +3689,7 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 16, method: "tools/list" });
   assert.equal(requisitionCatalog.status, 200);
   assert.deepEqual(requisitionCatalog.body.result.tools.map((tool: { name: string }) => tool.name).sort(),
-    ["p2p_add_requisition_line", "p2p_create_requisition", "p2p_find_requisition", "p2p_get_requisition", "p2p_remove_requisition_line", "p2p_submit_requisition", "p2p_update_requisition_line"]);
+    ["p2p_add_requisition_line", "p2p_convert_requisition_to_po", "p2p_create_requisition", "p2p_find_requisition", "p2p_get_requisition", "p2p_remove_requisition_line", "p2p_submit_requisition", "p2p_update_requisition_line"]);
   const requisitionGet = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_get_requisition");
   assert.deepEqual(Object.keys(requisitionGet.inputSchema.properties), ["id"]);
   assert.equal(requisitionGet.inputSchema.additionalProperties, false);

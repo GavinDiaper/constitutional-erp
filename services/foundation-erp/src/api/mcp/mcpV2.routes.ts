@@ -8,6 +8,8 @@ import { createRequisitionForMcp } from "./requisitionCreate";
 import { addRequisitionLineForMcp } from "./requisitionAddLine";
 import { mutateRequisitionLineForMcp } from "./requisitionLineMutation";
 import { proposeRequisitionSubmission } from "./requisitionSubmissionProposal";
+import { previewRequisitionConversion } from "./requisitionConvertPreview";
+import { proposeRequisitionConversion } from "./requisitionConvertProposal";
 import type { AppConfig } from "../../config/env";
 import type { EventActor } from "../../events/eventStore";
 import { HttpError } from "../../utils/errors";
@@ -145,6 +147,7 @@ const reviewedTools = {
   p2p_remove_requisition_line: ["p2p", "Requisition", "removeLine", "write"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine", "list", "read"],
   p2p_submit_requisition: ["p2p", "Requisition", "submit", "write"],
+  p2p_convert_requisition_to_po: ["p2p", "Requisition", "convertToPO", "write"],
   p2p_find_requisition: ["p2p", "Requisition", "find", "read"],
   p2p_find_requisition_line: ["p2p", "RequisitionLine", "find", "read"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder", "find", "read"],
@@ -217,6 +220,12 @@ export async function dispatchMcpV2(
     if (dryRun === true) return { functionName, result: await previewRequisitionSubmission(config, tool, toolInput, actorId) };
     if (!idempotencyKey) throw new HttpError(400, "invalid_request", "An idempotency key is required");
     return { functionName, result: await proposeRequisitionSubmission(config, tool, toolInput, actorId, idempotencyKey) };
+  }
+  if (functionName === "p2p_convert_requisition_to_po") {
+    await requireReadAccess(config, actorId, "P2P", "requisition");
+    if (dryRun === true) return { functionName, result: await previewRequisitionConversion(config, tool, toolInput, actorId) };
+    if (!idempotencyKey) throw new HttpError(400, "invalid_request", "An idempotency key is required");
+    return { functionName, result: await proposeRequisitionConversion(config, tool, toolInput, actorId, idempotencyKey) };
   }
   if (functionName === "p2p_create_requisition") {
     await requireReadAccess(config, actorId, "P2P", "requisition");

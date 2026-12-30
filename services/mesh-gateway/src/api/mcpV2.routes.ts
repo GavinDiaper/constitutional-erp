@@ -60,6 +60,9 @@ const requisitionRemoveLineInputSchema = z.object({
   requisitionId: z.string().min(1), requisitionLineId: z.string().min(1), expectedVersion: z.number().int().positive().safe()
 }).strict();
 const requisitionSubmissionInputSchema = z.object({ requisitionId: z.string().min(1) }).strict();
+const requisitionConvertInputSchema = z.object({
+  requisitionId: z.string().min(1), supplierId: z.string().min(1), legalEntityId: z.string().min(1).optional()
+}).strict();
 const policyAuthoritySchema = z.object({
   allowed: z.boolean(), effectiveTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5),
   reasons: z.array(z.string())
@@ -68,6 +71,22 @@ const policyGovernanceSchema = z.object({
   allowed: z.boolean(), requiresApproval: z.boolean(), requiredApproverTier: z.number().int().min(1).max(5).optional(),
   escalatedToTier: z.number().int().min(1).max(5).optional(), riskLevel: z.enum(["Low", "Medium", "High"]).optional(),
   violations: z.array(z.string()), constraints: z.array(z.string()), matchedRules: z.array(z.string())
+}).strict();
+const requisitionConvertPreviewResultSchema = z.object({
+  status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
+  preview: z.object({
+    tool: z.literal("p2p_convert_requisition_to_po"), input: requisitionConvertInputSchema,
+    entityType: z.literal("Requisition"), entityId: z.string().min(1), state: z.literal("Approved"),
+    supplierId: z.string().min(1), legalEntityId: z.string().min(1), amount: z.number().finite().nonnegative()
+  }).strict(), authority: policyAuthoritySchema, governance: policyGovernanceSchema.optional(),
+  requiredTier: z.number().int().min(1).max(5).optional()
+}).strict();
+const requisitionConvertProposalResultSchema = z.object({
+  status: z.literal("PROPOSED"), approvalRequestId: z.string().uuid(),
+  preview: z.object({
+    tool: z.literal("p2p_convert_requisition_to_po"), input: requisitionConvertInputSchema,
+    entityType: z.literal("Requisition"), entityId: z.string().min(1), state: z.literal("Approved")
+  }).strict(), requiredTier: z.number().int().min(1).max(5)
 }).strict();
 const requisitionCreationPreviewSchema = z.object({
   status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
@@ -308,6 +327,26 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
     }
     return proposal.data;
   }
+  if (invocation.functionName === "p2p_convert_requisition_to_po") {
+    const parameters = requisitionConvertInputSchema.safeParse(invocation.input);
+    if (!parameters.success) throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition conversion");
+    if (invocation.dryRun === true) {
+      const result = requisitionConvertPreviewResultSchema.safeParse(value);
+      if (!result.success || result.data.preview.input.requisitionId !== parameters.data.requisitionId ||
+          result.data.preview.input.supplierId !== parameters.data.supplierId ||
+          result.data.preview.entityId !== parameters.data.requisitionId) {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition conversion preview");
+      }
+      return result.data;
+    }
+    const result = requisitionConvertProposalResultSchema.safeParse(value);
+    if (!result.success || result.data.preview.input.requisitionId !== parameters.data.requisitionId ||
+        result.data.preview.input.supplierId !== parameters.data.supplierId ||
+        result.data.preview.entityId !== parameters.data.requisitionId) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition conversion proposal");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "h2r_find_employee" || invocation.functionName === "h2r_find_assignment" ||
       invocation.functionName === "p2p_find_supplier" || invocation.functionName === "p2p_find_requisition" ||
       invocation.functionName === "p2p_find_purchase_order" ||
@@ -490,7 +529,8 @@ function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | 
   if (!call.success) return undefined;
   if (call.data.name === "h2r_activate_assignment" || call.data.name === "p2p_submit_requisition" ||
       call.data.name === "p2p_create_requisition" || call.data.name === "p2p_add_requisition_line" ||
-      call.data.name === "p2p_update_requisition_line" || call.data.name === "p2p_remove_requisition_line") {
+      call.data.name === "p2p_update_requisition_line" || call.data.name === "p2p_remove_requisition_line" ||
+      call.data.name === "p2p_convert_requisition_to_po") {
     const { dryRun, idempotencyKey, ...input } = call.data.arguments;
     const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
     return invocation.success ? invocation.data : undefined;
@@ -521,6 +561,7 @@ const rpcToolDomains = {
   p2p_update_requisition_line: ["p2p", "Requisition"],
   p2p_remove_requisition_line: ["p2p", "Requisition"],
   p2p_submit_requisition: ["p2p", "Requisition"],
+  p2p_convert_requisition_to_po: ["p2p", "Requisition"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],
