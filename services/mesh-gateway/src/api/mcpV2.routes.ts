@@ -36,6 +36,10 @@ const requisitionCreationInputSchema = z.object({
   department: z.string().min(1), currencyCode: z.string().regex(/^[A-Z]{3}$/),
   neededByDate: z.string().date(), legalEntityId: z.string().min(1)
 }).strict();
+const requisitionAddLineInputSchema = z.object({
+  requisitionId: z.string().min(1), expectedVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1),
+  description: z.string().min(1), quantity: z.number().finite().positive(), unitPrice: z.number().finite().nonnegative()
+}).strict();
 const requisitionSubmissionInputSchema = z.object({ requisitionId: z.string().min(1) }).strict();
 const policyAuthoritySchema = z.object({
   allowed: z.boolean(), effectiveTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5),
@@ -63,6 +67,16 @@ const requisitionCreationPreviewSchema = z.object({
     governance.requiresApproval || governance.escalatedToTier ||
       governance.riskLevel === "Medium" || governance.riskLevel === "High" ? "NEEDS_APPROVAL" : "AVAILABLE");
 });
+const requisitionAddLinePreviewSchema = z.object({
+  status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
+  preview: z.object({ requisitionId: z.string().min(1), expectedVersion: z.number().int().positive().safe(),
+    projectedTotal: z.number().finite().nonnegative() }).strict(),
+  authority: policyAuthoritySchema, governance: policyGovernanceSchema.optional()
+}).strict().refine(({ preview: _preview, ...decision }) => requisitionCreationPreviewSchema.safeParse(decision).success);
+const requisitionAddLineResultSchema = z.object({
+  status: z.literal("EXECUTED"), requisitionId: z.string().min(1), requisitionLineId: z.string().min(1),
+  version: z.number().int().positive().safe(), totalAmount: z.number().finite().nonnegative()
+}).strict();
 const requisitionSubmissionResultSchema = z.object({
   status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
   executionEnabled: z.literal(false),
@@ -161,6 +175,28 @@ const lookupResultSchema = z.object({
 type Invocation = z.infer<typeof requestSchema>;
 
 function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "p2p_add_requisition_line") {
+    const parameters = requisitionAddLineInputSchema.safeParse(invocation.input);
+    if (!parameters.success || !Number.isFinite(parameters.data.quantity * parameters.data.unitPrice)) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition line result");
+    }
+    if (invocation.dryRun === true) {
+      const result = requisitionAddLinePreviewSchema.safeParse(value);
+      if (!result.success || result.data.preview.requisitionId !== parameters.data.requisitionId ||
+          result.data.preview.expectedVersion !== parameters.data.expectedVersion ||
+          result.data.preview.projectedTotal < parameters.data.quantity * parameters.data.unitPrice) {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition line preview");
+      }
+      return result.data;
+    }
+    const result = requisitionAddLineResultSchema.safeParse(value);
+    if (!invocation.idempotencyKey || !result.success || result.data.requisitionId !== parameters.data.requisitionId ||
+        result.data.version !== parameters.data.expectedVersion + 1 ||
+        result.data.totalAmount < parameters.data.quantity * parameters.data.unitPrice) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition line result");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "p2p_create_requisition") {
     const parameters = requisitionCreationInputSchema.safeParse(invocation.input);
     const result = invocation.dryRun === true
@@ -391,7 +427,7 @@ function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | 
   const call = rpcCallSchema.safeParse(message.params);
   if (!call.success) return undefined;
   if (call.data.name === "h2r_activate_assignment" || call.data.name === "p2p_submit_requisition" ||
-      call.data.name === "p2p_create_requisition") {
+      call.data.name === "p2p_create_requisition" || call.data.name === "p2p_add_requisition_line") {
     const { dryRun, idempotencyKey, ...input } = call.data.arguments;
     const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
     return invocation.success ? invocation.data : undefined;
@@ -418,6 +454,7 @@ const rpcToolDomains = {
   p2p_find_supplier: ["p2p", "Supplier"],
   p2p_get_requisition: ["p2p", "Requisition"],
   p2p_create_requisition: ["p2p", "Requisition"],
+  p2p_add_requisition_line: ["p2p", "Requisition"],
   p2p_submit_requisition: ["p2p", "Requisition"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],

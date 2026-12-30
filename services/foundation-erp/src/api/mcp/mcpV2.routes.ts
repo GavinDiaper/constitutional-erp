@@ -5,6 +5,7 @@ import { approvalReadInputSchema, getApprovalRead } from "./approvalReads";
 import { getRequisitionForMcp, listRequisitionLinesForMcp, requisitionLinesInputSchema, requisitionReadInputSchema } from "./requisitionRead";
 import { previewRequisitionSubmission } from "./requisitionPreview";
 import { createRequisitionForMcp } from "./requisitionCreate";
+import { addRequisitionLineForMcp } from "./requisitionAddLine";
 import type { AppConfig } from "../../config/env";
 import type { EventActor } from "../../events/eventStore";
 import { HttpError } from "../../utils/errors";
@@ -137,6 +138,7 @@ const reviewedTools = {
   p2p_find_supplier: ["p2p", "Supplier", "find", "read"],
   p2p_get_requisition: ["p2p", "Requisition", "get", "read"],
   p2p_create_requisition: ["p2p", "Requisition", "create", "write"],
+  p2p_add_requisition_line: ["p2p", "Requisition", "addLine", "write"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine", "list", "read"],
   p2p_submit_requisition: ["p2p", "Requisition", "submit", "write"],
   p2p_find_requisition: ["p2p", "Requisition", "find", "read"],
@@ -214,6 +216,11 @@ export async function dispatchMcpV2(
   if (functionName === "p2p_create_requisition") {
     await requireReadAccess(config, actorId, "P2P", "requisition");
     return { functionName, result: await createRequisitionForMcp(config, tool, toolInput, actorId, dryRun === true, idempotencyKey) };
+  }
+  if (functionName === "p2p_add_requisition_line") {
+    await requireReadAccess(config, actorId, "P2P", "requisition");
+    await requireReadAccess(config, actorId, "P2P", "requisition_line");
+    return { functionName, result: await addRequisitionLineForMcp(config, tool, toolInput, actorId, dryRun === true, idempotencyKey) };
   }
   if (functionName === "h2r_activate_assignment" && dryRun !== true) {
     if (!idempotencyKey) throw new HttpError(400, "invalid_request", "An idempotency key is required");

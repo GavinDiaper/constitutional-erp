@@ -5,7 +5,7 @@ import { db } from "../../db/connection";
 import { createRequisition } from "../../domain/p2p/requisition/requisitionService";
 import { HttpError } from "../../utils/errors";
 import { canonicalJson } from "./canonicalJson";
-import { parseAuthority, parseGovernance, postPolicy } from "./policyEvaluation";
+import { directWriteAvailability, parseAuthority, parseGovernance, postPolicy } from "./policyEvaluation";
 import type { McpTool } from "./registry";
 
 export const requisitionCreateInputSchema = z.object({
@@ -61,17 +61,12 @@ export async function createRequisitionForMcp(
   }
   const governance = parseGovernance(await postPolicy(config.governanceEngineUrl, config.governanceEngineApiKey, "governance",
     { ...policyInput, authorityDecision: authority }));
-  const blocked = governance.violations.length > 0 ||
-    (!governance.allowed && !governance.requiresApproval && !governance.escalatedToTier);
-  const needsApproval = governance.requiresApproval || Boolean(governance.escalatedToTier) ||
-    governance.riskLevel === "Medium" || governance.riskLevel === "High";
+  const availability = directWriteAvailability(governance);
   if (dryRun) return {
-    status: "DRY_RUN" as const,
-    availability: blocked ? "BLOCKED_GOVERNANCE" as const : needsApproval ? "NEEDS_APPROVAL" as const : "AVAILABLE" as const,
-    authority, governance
+    status: "DRY_RUN" as const, availability, authority, governance
   };
-  if (blocked) throw new HttpError(403, "action_denied", "Requisition creation blocked by Governance");
-  if (needsApproval) throw new HttpError(503, "mcp_approval_not_ready", "Requisition creation requiring approval is not enabled");
+  if (availability === "BLOCKED_GOVERNANCE") throw new HttpError(403, "action_denied", "Requisition creation blocked by Governance");
+  if (availability === "NEEDS_APPROVAL") throw new HttpError(503, "mcp_approval_not_ready", "Requisition creation requiring approval is not enabled");
   if (!key) throw new HttpError(400, "invalid_request", "An idempotency key is required");
   const requisitionId = db.transaction(() => {
     const previous = existing(actorId, key, hash);

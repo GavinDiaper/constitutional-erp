@@ -38,6 +38,15 @@ export function parseGovernance(value: unknown) {
   return parsed.data;
 }
 
+export function directWriteAvailability(governance: z.infer<typeof governanceSchema>) {
+  const blocked = governance.violations.length > 0 ||
+    (!governance.allowed && !governance.requiresApproval && !governance.escalatedToTier);
+  if (blocked) return "BLOCKED_GOVERNANCE" as const;
+  if (governance.requiresApproval || governance.escalatedToTier ||
+      governance.riskLevel === "Medium" || governance.riskLevel === "High") return "NEEDS_APPROVAL" as const;
+  return "AVAILABLE" as const;
+}
+
 export async function postPolicy(url: string | undefined, apiKey: string, engine: "authority" | "governance", body: unknown): Promise<unknown> {
   if (!url) throw new HttpError(503, `${engine}_not_configured`, `${engine} engine URL is required`);
   let response: Response;

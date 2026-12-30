@@ -15,7 +15,7 @@ const rowSchema = z.object({
   version: z.number().int().positive(), updated_at: z.string().min(1)
 }).strict();
 
-function requisitionSubmissionContext(requisitionId: string, actorId: string) {
+export function requisitionSubmissionContext(requisitionId: string, actorId: string) {
   const raw: unknown = db.prepare(
     `SELECT requisition_id, requester, state, total_amount, currency_code, legal_entity_id,
             department, needed_by_date, project_id, wbs_id, version, updated_at

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { HttpError } from "../../utils/errors";
 import { authenticateMcpActor, dispatchMcpV2, listReviewedMcpV2Tools, type McpV2Dependencies } from "./mcpV2.routes";
+import { requisitionAddLineInputSchema } from "./requisitionAddLine";
 
 const version = "2025-06-18";
 const messageSchema = z.object({
@@ -28,6 +29,10 @@ const requisitionSubmissionSchema = z.object({
 const requisitionCreationSchema = z.object({
   department: z.string().min(1), currencyCode: z.string().regex(/^[A-Z]{3}$/),
   neededByDate: z.string().date(), legalEntityId: z.string().min(1),
+  dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const requisitionAddLineSchema = requisitionAddLineInputSchema.extend({
   dryRun: z.boolean().optional(),
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
@@ -133,6 +138,17 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["department", "currencyCode", "neededByDate", "legalEntityId"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_add_requisition_line" ? {
+            type: "object",
+            properties: {
+              requisitionId: { type: "string", minLength: 1 }, expectedVersion: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER - 1 },
+              description: { type: "string", minLength: 1 }, quantity: { type: "number", exclusiveMinimum: 0 },
+              unitPrice: { type: "number", minimum: 0 }, dryRun: { type: "boolean" },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["requisitionId", "expectedVersion", "description", "quantity", "unitPrice"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
+            additionalProperties: false
           } : tool.name === "p2p_submit_requisition" ? {
             type: "object",
             properties: { requisitionId: { type: "string", minLength: 1 }, dryRun: { const: true } },
@@ -153,7 +169,9 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["requisitionId"],
             additionalProperties: false
           } : tool.inputSchema;
-          const description = tool.name === "p2p_create_requisition"
+          const description = tool.name === "p2p_add_requisition_line"
+            ? "Add an untaxed line to a verified requester's Draft requisition when policy allows, or preview with dryRun. Approval-required additions are not enabled."
+            : tool.name === "p2p_create_requisition"
             ? "Create an authenticated requester's Draft requisition when policy allows, or preview with dryRun. Approval-required creation is not yet enabled."
             : tool.name === "p2p_submit_requisition"
             ? "Preview requisition submission policy only. Submission and approval proposals are not enabled."
@@ -274,6 +292,14 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
         }
         const { assignmentId, dryRun, idempotencyKey } = activation.data;
         invocation = { functionName: tool.name, input: { assignmentId }, dryRun, idempotencyKey };
+      } else if (tool.name === "p2p_add_requisition_line") {
+        const addition = requisitionAddLineSchema.safeParse(call.data.arguments);
+        if (!addition.success) {
+          res.json(error(id, -32602, "Invalid requisition line arguments"));
+          return;
+        }
+        const { dryRun, idempotencyKey, ...parameters } = addition.data;
+        invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
       } else if (tool.name === "p2p_create_requisition") {
         const creation = requisitionCreationSchema.safeParse(call.data.arguments);
         if (!creation.success) {
