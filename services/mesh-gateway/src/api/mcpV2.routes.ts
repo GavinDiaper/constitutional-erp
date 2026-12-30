@@ -78,6 +78,14 @@ const goodsReceiptReceiveInputSchema = z.object({
 const goodsReceiptAcceptInputSchema = goodsReceiptReceiveInputSchema.extend({
   isPartial: z.boolean()
 }).strict();
+const supplierInvoiceCreateInputSchema = z.object({
+  receiptId: z.string().min(1),
+  expectedReceiptVersion: z.number().int().positive().safe(),
+  expectedPoVersion: z.number().int().positive().safe(),
+  invoiceDate: z.string().date().optional(),
+  dueDate: z.string().date().optional(),
+  currencyCode: z.string().regex(/^[A-Z]{3}$/).optional()
+}).strict();
 const policyAuthoritySchema = z.object({
   allowed: z.boolean(), effectiveTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5),
   reasons: z.array(z.string())
@@ -159,6 +167,20 @@ const goodsReceiptMutationResultSchema = z.object({
   status: z.literal("EXECUTED"), receiptId: z.string().min(1), poId: z.string().min(1),
   receiptVersion: z.number().int().positive().safe(), poVersion: z.number().int().positive().safe(),
   state: z.enum(["Received", "Accepted"])
+}).strict();
+const supplierInvoiceCreatePreviewResultSchema = z.object({
+  status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
+  preview: z.object({
+    tool: z.literal("p2p_create_supplier_invoice"), input: supplierInvoiceCreateInputSchema,
+    entityType: z.literal("SupplierInvoice"), entityId: z.literal("new"), receiptId: z.string().min(1),
+    poId: z.string().min(1), supplierId: z.string().min(1),
+    amountDue: z.number().finite().nonnegative(), currencyCode: z.string().length(3).nullable()
+  }).strict(), authority: policyAuthoritySchema, governance: policyGovernanceSchema.optional()
+}).strict();
+const supplierInvoiceCreateResultSchema = z.object({
+  status: z.literal("EXECUTED"), receiptId: z.string().min(1), supplierInvoiceId: z.string().min(1),
+  poId: z.string().min(1), supplierId: z.string().min(1),
+  amountDue: z.number().finite().nonnegative(), currencyCode: z.string().length(3).nullable()
 }).strict();
 const requisitionCreationPreviewSchema = z.object({
   status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
@@ -296,6 +318,26 @@ const lookupResultSchema = z.object({
 type Invocation = z.infer<typeof requestSchema>;
 
 function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "p2p_create_supplier_invoice") {
+    const parameters = supplierInvoiceCreateInputSchema.safeParse(invocation.input);
+    if (!parameters.success) throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid supplier invoice result");
+    if (invocation.dryRun === true) {
+      const result = supplierInvoiceCreatePreviewResultSchema.safeParse(value);
+      if (!result.success || result.data.preview.input.receiptId !== parameters.data.receiptId ||
+          result.data.preview.receiptId !== parameters.data.receiptId ||
+          result.data.preview.input.expectedReceiptVersion !== parameters.data.expectedReceiptVersion ||
+          result.data.preview.input.expectedPoVersion !== parameters.data.expectedPoVersion) {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid supplier invoice preview");
+      }
+      return result.data;
+    }
+    const result = supplierInvoiceCreateResultSchema.safeParse(value);
+    if (!invocation.idempotencyKey || !result.success || result.data.receiptId !== parameters.data.receiptId ||
+        !result.data.supplierInvoiceId) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid supplier invoice creation result");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "p2p_goods_receipt_receive" ||
       invocation.functionName === "p2p_goods_receipt_accept") {
     const parameters = invocation.functionName === "p2p_goods_receipt_receive"
@@ -688,7 +730,8 @@ function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | 
       call.data.name === "p2p_update_requisition_line" || call.data.name === "p2p_remove_requisition_line" ||
       call.data.name === "p2p_convert_requisition_to_po" || call.data.name === "p2p_approve_po" ||
       call.data.name === "p2p_send_po" || call.data.name === "p2p_create_goods_receipt" ||
-      call.data.name === "p2p_goods_receipt_receive" || call.data.name === "p2p_goods_receipt_accept") {
+      call.data.name === "p2p_goods_receipt_receive" || call.data.name === "p2p_goods_receipt_accept" ||
+      call.data.name === "p2p_create_supplier_invoice") {
     const { dryRun, idempotencyKey, ...input } = call.data.arguments;
     const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
     return invocation.success ? invocation.data : undefined;
@@ -725,6 +768,7 @@ const rpcToolDomains = {
   p2p_create_goods_receipt: ["p2p", "GoodsReceipt"],
   p2p_goods_receipt_receive: ["p2p", "GoodsReceipt"],
   p2p_goods_receipt_accept: ["p2p", "GoodsReceipt"],
+  p2p_create_supplier_invoice: ["p2p", "SupplierInvoice"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],

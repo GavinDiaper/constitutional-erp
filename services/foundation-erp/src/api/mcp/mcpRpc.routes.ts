@@ -6,6 +6,7 @@ import { requisitionAddLineInputSchema } from "./requisitionAddLine";
 import { requisitionUpdateLineInputSchema, requisitionRemoveLineInputSchema } from "./requisitionLineMutation";
 import { goodsReceiptCreateInputSchema } from "./goodsReceiptCreate";
 import { goodsReceiptReceiveInputSchema, goodsReceiptAcceptInputSchema } from "./goodsReceiptMutation";
+import { supplierInvoiceCreateInputSchema } from "./supplierInvoiceCreate";
 
 const version = "2025-06-18";
 const messageSchema = z.object({
@@ -54,6 +55,10 @@ const goodsReceiptReceiveSchema = goodsReceiptReceiveInputSchema.extend({
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
 const goodsReceiptAcceptSchema = goodsReceiptAcceptInputSchema.extend({
+  dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const supplierInvoiceCreateSchema = supplierInvoiceCreateInputSchema.extend({
   dryRun: z.boolean().optional(),
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
@@ -287,6 +292,21 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["receiptId", "expectedReceiptVersion", "expectedPoVersion", "isPartial"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_create_supplier_invoice" ? {
+            type: "object",
+            properties: {
+              receiptId: { type: "string", minLength: 1 },
+              expectedReceiptVersion: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER - 1 },
+              expectedPoVersion: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER - 1 },
+              invoiceDate: { type: "string", format: "date" },
+              dueDate: { type: "string", format: "date" },
+              currencyCode: { type: "string", pattern: "^[A-Z]{3}$" },
+              dryRun: { type: "boolean" },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["receiptId", "expectedReceiptVersion", "expectedPoVersion"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
+            additionalProperties: false
           } : tool.name === "p2p_get_requisition" ? {
             type: "object",
             properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
@@ -324,6 +344,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Mark a Draft goods receipt as Received."
             : tool.name === "p2p_goods_receipt_accept"
             ? "Accept a Received goods receipt and update the PO receipt state."
+            : tool.name === "p2p_create_supplier_invoice"
+            ? "Create a Draft supplier invoice from an Accepted goods receipt using server-derived PO totals."
             : tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
             : tool.name === "p2p_list_requisition_lines"
@@ -528,6 +550,14 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
           return;
         }
         const { dryRun, idempotencyKey, ...parameters } = accept.data;
+        invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
+      } else if (tool.name === "p2p_create_supplier_invoice") {
+        const create = supplierInvoiceCreateSchema.safeParse(call.data.arguments);
+        if (!create.success) {
+          res.json(error(id, -32602, "Invalid supplier invoice creation arguments"));
+          return;
+        }
+        const { dryRun, idempotencyKey, ...parameters } = create.data;
         invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
       } else {
         invocation = { functionName: tool.name, input: call.data.arguments };
