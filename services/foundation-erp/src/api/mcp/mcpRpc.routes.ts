@@ -4,6 +4,7 @@ import { HttpError } from "../../utils/errors";
 import { authenticateMcpActor, dispatchMcpV2, listReviewedMcpV2Tools, type McpV2Dependencies } from "./mcpV2.routes";
 import { requisitionAddLineInputSchema } from "./requisitionAddLine";
 import { requisitionUpdateLineInputSchema, requisitionRemoveLineInputSchema } from "./requisitionLineMutation";
+import { goodsReceiptCreateInputSchema } from "./goodsReceiptCreate";
 
 const version = "2025-06-18";
 const messageSchema = z.object({
@@ -40,6 +41,10 @@ const poApproveSchema = z.object({
 const poSendSchema = z.object({
   poId: z.string().min(1),
   expectedVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1),
+  dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const goodsReceiptCreateSchema = goodsReceiptCreateInputSchema.extend({
   dryRun: z.boolean().optional(),
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
@@ -237,6 +242,17 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["poId", "expectedVersion"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_create_goods_receipt" ? {
+            type: "object",
+            properties: {
+              poId: { type: "string", minLength: 1 },
+              expectedPoVersion: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER - 1 },
+              dryRun: { type: "boolean" },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["poId", "expectedPoVersion"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
+            additionalProperties: false
           } : tool.name === "p2p_get_requisition" ? {
             type: "object",
             properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
@@ -268,6 +284,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Preview or propose approval of a Draft purchase order."
             : tool.name === "p2p_send_po"
             ? "Send an Approved purchase order with an exact version, or preview the policy."
+            : tool.name === "p2p_create_goods_receipt"
+            ? "Create a Draft goods receipt from a Sent or PartiallyReceived PO."
             : tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
             : tool.name === "p2p_list_requisition_lines"
@@ -448,6 +466,14 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
           return;
         }
         const { dryRun, idempotencyKey, ...parameters } = send.data;
+        invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
+      } else if (tool.name === "p2p_create_goods_receipt") {
+        const creation = goodsReceiptCreateSchema.safeParse(call.data.arguments);
+        if (!creation.success) {
+          res.json(error(id, -32602, "Goods receipt creation requires poId and expectedPoVersion"));
+          return;
+        }
+        const { dryRun, idempotencyKey, ...parameters } = creation.data;
         invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
       } else {
         invocation = { functionName: tool.name, input: call.data.arguments };
