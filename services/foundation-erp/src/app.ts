@@ -16,6 +16,7 @@ import { createMcpRpcRouter } from "./api/mcp/mcpRpc.routes";
 import { executeApprovedAssignment } from "./api/mcp/assignmentExecution";
 import { executeApprovedRequisitionSubmission } from "./api/mcp/requisitionSubmissionExecution";
 import { executeApprovedRequisitionConversion } from "./api/mcp/requisitionConvertExecution";
+import { executeApprovedPurchaseOrderApproval } from "./api/mcp/purchaseOrderApproveExecution";
 import { eventRouter } from "./api/events.routes";
 import { queryRouter } from "./api/query.routes";
 import { navlogRouter } from "./api/navlog/navlog.routes";
@@ -100,7 +101,9 @@ export function createApp() {
         ? executeApprovedRequisitionSubmission(config, mcpRegistry, handoff)
         : handoff.proposal.toolName === "p2p_convert_requisition_to_po"
           ? executeApprovedRequisitionConversion(config, mcpRegistry, handoff)
-          : Promise.reject(new Error("Approved MCP tool is not enabled"))
+            : handoff.proposal.toolName === "p2p_approve_po"
+              ? executeApprovedPurchaseOrderApproval(config, mcpRegistry, handoff)
+              : Promise.reject(new Error("Approved MCP tool is not enabled"))
   ));
   app.use("/api/v1/mcp/v2", createMcpV2Router({ config, registry: mcpRegistry, invoke: invokeMcpTool }));
   app.use("/api/v1/mcp/rpc", createMcpRpcRouter({ config, registry: mcpRegistry, invoke: invokeMcpTool }));

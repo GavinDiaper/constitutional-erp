@@ -33,6 +33,10 @@ const requisitionConvertSchema = z.object({
   legalEntityId: z.string().min(1).optional(), dryRun: z.boolean().optional(),
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const poApproveSchema = z.object({
+  poId: z.string().min(1), dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
 const requisitionCreationSchema = z.object({
   department: z.string().min(1), currencyCode: z.string().regex(/^[A-Z]{3}$/),
   neededByDate: z.string().date(), legalEntityId: z.string().min(1),
@@ -206,6 +210,16 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["requisitionId", "supplierId"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_approve_po" ? {
+            type: "object",
+            properties: {
+              poId: { type: "string", minLength: 1 },
+              dryRun: { type: "boolean" },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["poId"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
+            additionalProperties: false
           } : tool.name === "p2p_get_requisition" ? {
             type: "object",
             properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
@@ -233,6 +247,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Preview requisition submission or create an approval proposal. Use dryRun: true for preview or idempotencyKey for a proposal."
             : tool.name === "p2p_convert_requisition_to_po"
             ? "Preview or propose conversion of an Approved requisition into a Draft purchase order."
+            : tool.name === "p2p_approve_po"
+            ? "Preview or propose approval of a Draft purchase order."
             : tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
             : tool.name === "p2p_list_requisition_lines"
@@ -397,6 +413,14 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
           return;
         }
         const { dryRun, idempotencyKey, ...parameters } = conversion.data;
+        invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
+      } else if (tool.name === "p2p_approve_po") {
+        const approval = poApproveSchema.safeParse(call.data.arguments);
+        if (!approval.success) {
+          res.json(error(id, -32602, "Purchase order approval requires a PO ID"));
+          return;
+        }
+        const { dryRun, idempotencyKey, ...parameters } = approval.data;
         invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
       } else {
         invocation = { functionName: tool.name, input: call.data.arguments };
