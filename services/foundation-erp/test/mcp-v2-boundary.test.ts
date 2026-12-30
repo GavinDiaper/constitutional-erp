@@ -1778,6 +1778,78 @@ test("requisition submission creates an immutable proposal and remains Draft unt
   }
 });
 
+test("approved requisition submission handoff submits exactly once and records approver", async () => {
+  const creation = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_create_requisition",
+      input: { department: "Finance", currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" },
+      idempotencyKey: "submission-execution-parent"
+    });
+  assert.equal(creation.status, 200, JSON.stringify(creation.body));
+  const requisitionId = creation.body.result.requisitionId as string;
+  const addition = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_add_requisition_line",
+      input: { requisitionId, expectedVersion: 1, description: "Item", quantity: 1, unitPrice: 50 },
+      idempotencyKey: "submission-execution-line"
+    });
+  assert.equal(addition.status, 200, JSON.stringify(addition.body));
+  governanceMode = "approval";
+  eligibleApprovers = ["EMP-APPROVER"];
+  const proposal = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_submit_requisition",
+      input: { requisitionId },
+      idempotencyKey: "submission-execution-proposal"
+    });
+  assert.equal(proposal.status, 200, JSON.stringify(proposal.body));
+  const approvalRequestId = proposal.body.result.approvalRequestId as string;
+  const approvalRoute = await request(meshApp).post(`/mesh/mcp-approvals/${approvalRequestId}/approve`)
+    .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-APPROVER")}`);
+  assert.equal(approvalRoute.status, 200, JSON.stringify(approvalRoute.body));
+  const navigatorRecord = navigatorDb.prepare(
+    "SELECT proposal_json, proposal_hash, requester_id FROM navigator_mcp_approval WHERE approval_request_id = ?"
+  ).get(approvalRequestId) as { proposal_json: string; proposal_hash: string; requester_id: string };
+  const approval = navigatorDb.prepare(
+    "SELECT resolved_by, resolved_at, required_tier FROM navigator_approval_request WHERE approval_request_id = ?"
+  ).get(approvalRequestId) as { resolved_by: string; resolved_at: string; required_tier: number };
+  const handoff = {
+    approvalRequestId, idempotencyKey: "submission-execution-proposal",
+    proposal: JSON.parse(navigatorRecord.proposal_json),
+    proposalHash: navigatorRecord.proposal_hash,
+    approval: { approverId: approval.resolved_by, approvedAt: approval.resolved_at, requiredTier: approval.required_tier }
+  };
+  const deliver = (payload: unknown) => {
+    const time = String(Date.now());
+    const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const assertion = createHmac("sha256", handoffSecret)
+      .update(JSON.stringify(["foundation-mcp-execution-v1", time, hash])).digest("hex");
+    return request(foundationApp).post("/api/v1/mcp/approved-executions")
+      .set("x-api-key", foundationKey).set("x-ingress-id", "foundation-ingress")
+      .set("x-navigator-assertion-time", time).set("x-navigator-assertion-signature", assertion).send(payload);
+  };
+  try {
+    const first = await deliver(handoff);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(db.prepare("SELECT state, version FROM p2p_requisition WHERE requisition_id = ?").get(requisitionId),
+      { state: "Submitted", version: 3 });
+    const event = db.prepare(
+      "SELECT actor, governance_json FROM event WHERE entity_id = ? AND event_type = 'requisition.submitted'"
+    ).get(requisitionId) as { actor: string; governance_json: string };
+    assert.deepEqual(JSON.parse(event.actor), { type: "user", id: employeeId });
+    assert.deepEqual(JSON.parse(event.governance_json).mcp,
+      { viaMcp: true, approvalRequestId, approverId: "EMP-APPROVER" });
+    const retry = await deliver(handoff);
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM mcp_approved_execution WHERE approval_request_id = ?").get(approvalRequestId) as { count: number }).count, 1);
+    assert.deepEqual(db.prepare("SELECT state, version FROM p2p_requisition WHERE requisition_id = ?").get(requisitionId),
+      { state: "Submitted", version: 3 });
+  } finally {
+    governanceMode = "allow";
+    eligibleApprovers = ["EMP-APPROVER"];
+  }
+});
+
 test("requisition submission preview checks policy and never executes or creates a proposal", async () => {
   const { createRequisition } = await import("../src/domain/p2p/requisition/requisitionService");
   const { addRequisitionLine } = await import("../src/domain/p2p/requisition/requisitionLineService");
