@@ -16,6 +16,7 @@ import { sendPurchaseOrderForMcp } from "./purchaseOrderSend";
 import { createGoodsReceiptForMcp } from "./goodsReceiptCreate";
 import { mutateGoodsReceiptForMcp } from "./goodsReceiptMutation";
 import { createSupplierInvoiceForMcp } from "./supplierInvoiceCreate";
+import { validateSupplierInvoiceForMcp } from "./supplierInvoiceValidate";
 import type { AppConfig } from "../../config/env";
 import type { EventActor } from "../../events/eventStore";
 import { HttpError } from "../../utils/errors";
@@ -160,6 +161,7 @@ const reviewedTools = {
   p2p_goods_receipt_receive: ["p2p", "GoodsReceipt", "receive", "write"],
   p2p_goods_receipt_accept: ["p2p", "GoodsReceipt", "accept", "write"],
   p2p_create_supplier_invoice: ["p2p", "SupplierInvoice", "create", "write"],
+  p2p_validate_invoice: ["p2p", "SupplierInvoice", "validate", "write"],
   p2p_find_requisition: ["p2p", "Requisition", "find", "read"],
   p2p_find_requisition_line: ["p2p", "RequisitionLine", "find", "read"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder", "find", "read"],
@@ -267,6 +269,12 @@ export async function dispatchMcpV2(
     await requireReadAccess(config, actorId, "P2P", "goods_receipt");
     await requireReadAccess(config, actorId, "P2P", "purchase_order");
     return { functionName, result: await createSupplierInvoiceForMcp(config, tool, toolInput, actorId, dryRun === true, idempotencyKey) };
+  }
+  if (functionName === "p2p_validate_invoice") {
+    await requireReadAccess(config, actorId, "P2P", "supplier_invoice");
+    await requireReadAccess(config, actorId, "P2P", "purchase_order");
+    await requireReadAccess(config, actorId, "P2P", "goods_receipt");
+    return { functionName, result: await validateSupplierInvoiceForMcp(config, tool, toolInput, actorId, dryRun === true, idempotencyKey) };
   }
   if (functionName === "p2p_create_requisition") {
     await requireReadAccess(config, actorId, "P2P", "requisition");

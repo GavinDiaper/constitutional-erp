@@ -7,6 +7,7 @@ import { requisitionUpdateLineInputSchema, requisitionRemoveLineInputSchema } fr
 import { goodsReceiptCreateInputSchema } from "./goodsReceiptCreate";
 import { goodsReceiptReceiveInputSchema, goodsReceiptAcceptInputSchema } from "./goodsReceiptMutation";
 import { supplierInvoiceCreateInputSchema } from "./supplierInvoiceCreate";
+import { supplierInvoiceValidateInputSchema } from "./supplierInvoiceValidate";
 
 const version = "2025-06-18";
 const messageSchema = z.object({
@@ -59,6 +60,10 @@ const goodsReceiptAcceptSchema = goodsReceiptAcceptInputSchema.extend({
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
 const supplierInvoiceCreateSchema = supplierInvoiceCreateInputSchema.extend({
+  dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
+const supplierInvoiceValidateSchema = supplierInvoiceValidateInputSchema.extend({
   dryRun: z.boolean().optional(),
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
@@ -307,6 +312,17 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             required: ["receiptId", "expectedReceiptVersion", "expectedPoVersion"],
             anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
+          } : tool.name === "p2p_validate_invoice" ? {
+            type: "object",
+            properties: {
+              supplierInvoiceId: { type: "string", minLength: 1 },
+              expectedVersion: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER - 1 },
+              dryRun: { type: "boolean" },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["supplierInvoiceId", "expectedVersion"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
+            additionalProperties: false
           } : tool.name === "p2p_get_requisition" ? {
             type: "object",
             properties: { id: { type: "string", minLength: 1, description: "Requisition ID" } },
@@ -346,6 +362,8 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             ? "Accept a Received goods receipt and update the PO receipt state."
             : tool.name === "p2p_create_supplier_invoice"
             ? "Create a Draft supplier invoice from an Accepted goods receipt using server-derived PO totals."
+            : tool.name === "p2p_validate_invoice"
+            ? "Validate a Draft supplier invoice using exact server-derived invoice, PO and receipt context."
             : tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
             : tool.name === "p2p_list_requisition_lines"
@@ -558,6 +576,14 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
           return;
         }
         const { dryRun, idempotencyKey, ...parameters } = create.data;
+        invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
+      } else if (tool.name === "p2p_validate_invoice") {
+        const validate = supplierInvoiceValidateSchema.safeParse(call.data.arguments);
+        if (!validate.success) {
+          res.json(error(id, -32602, "Invalid supplier invoice validation arguments"));
+          return;
+        }
+        const { dryRun, idempotencyKey, ...parameters } = validate.data;
         invocation = { functionName: tool.name, input: parameters, dryRun, idempotencyKey };
       } else {
         invocation = { functionName: tool.name, input: call.data.arguments };
