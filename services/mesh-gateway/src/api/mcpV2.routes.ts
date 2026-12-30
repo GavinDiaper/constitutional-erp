@@ -64,6 +64,9 @@ const requisitionConvertInputSchema = z.object({
   requisitionId: z.string().min(1), supplierId: z.string().min(1), legalEntityId: z.string().min(1).optional()
 }).strict();
 const poApproveInputSchema = z.object({ poId: z.string().min(1) }).strict();
+const poSendInputSchema = z.object({
+  poId: z.string().min(1), expectedVersion: z.number().int().positive().safe()
+}).strict();
 const policyAuthoritySchema = z.object({
   allowed: z.boolean(), effectiveTier: z.number().int().min(0).max(5), requiredTier: z.number().int().min(0).max(5),
   reasons: z.array(z.string())
@@ -104,6 +107,18 @@ const poApproveProposalResultSchema = z.object({
     tool: z.literal("p2p_approve_po"), input: poApproveInputSchema,
     entityType: z.literal("PurchaseOrder"), entityId: z.string().min(1), state: z.literal("Draft")
   }).strict(), requiredTier: z.number().int().min(1).max(5)
+}).strict();
+const poSendPreviewResultSchema = z.object({
+  status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
+  preview: z.object({
+    tool: z.literal("p2p_send_po"), input: poSendInputSchema,
+    entityType: z.literal("PurchaseOrder"), entityId: z.string().min(1), state: z.literal("Approved"),
+    supplierId: z.string().min(1), amount: z.number().finite().nonnegative()
+  }).strict(), authority: policyAuthoritySchema, governance: policyGovernanceSchema.optional()
+}).strict();
+const poSendResultSchema = z.object({
+  status: z.literal("EXECUTED"), poId: z.string().min(1),
+  version: z.number().int().positive().safe()
 }).strict();
 const requisitionCreationPreviewSchema = z.object({
   status: z.literal("DRY_RUN"), availability: z.enum(["BLOCKED_AUTHORITY", "BLOCKED_GOVERNANCE", "NEEDS_APPROVAL", "AVAILABLE"]),
@@ -241,6 +256,25 @@ const lookupResultSchema = z.object({
 type Invocation = z.infer<typeof requestSchema>;
 
 function validateResult(invocation: Invocation, actorId: string, value: unknown): unknown {
+  if (invocation.functionName === "p2p_send_po") {
+    const parameters = poSendInputSchema.safeParse(invocation.input);
+    if (!parameters.success) throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid PO send result");
+    if (invocation.dryRun === true) {
+      const result = poSendPreviewResultSchema.safeParse(value);
+      if (!result.success || result.data.preview.input.poId !== parameters.data.poId ||
+          result.data.preview.input.expectedVersion !== parameters.data.expectedVersion ||
+          result.data.preview.entityId !== parameters.data.poId) {
+        throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid PO send preview");
+      }
+      return result.data;
+    }
+    const result = poSendResultSchema.safeParse(value);
+    if (!invocation.idempotencyKey || !result.success || result.data.poId !== parameters.data.poId ||
+        result.data.version !== parameters.data.expectedVersion + 1) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid PO send result");
+    }
+    return result.data;
+  }
   if (invocation.functionName === "p2p_approve_po") {
     const parameters = poApproveInputSchema.safeParse(invocation.input);
     if (!parameters.success) throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid PO approval result");
@@ -565,7 +599,8 @@ function rpcInvocation(message: z.infer<typeof rpcMessageSchema>): Invocation | 
   if (call.data.name === "h2r_activate_assignment" || call.data.name === "p2p_submit_requisition" ||
       call.data.name === "p2p_create_requisition" || call.data.name === "p2p_add_requisition_line" ||
       call.data.name === "p2p_update_requisition_line" || call.data.name === "p2p_remove_requisition_line" ||
-      call.data.name === "p2p_convert_requisition_to_po" || call.data.name === "p2p_approve_po") {
+      call.data.name === "p2p_convert_requisition_to_po" || call.data.name === "p2p_approve_po" ||
+      call.data.name === "p2p_send_po") {
     const { dryRun, idempotencyKey, ...input } = call.data.arguments;
     const invocation = requestSchema.safeParse({ functionName: call.data.name, input, dryRun, idempotencyKey });
     return invocation.success ? invocation.data : undefined;
@@ -598,6 +633,7 @@ const rpcToolDomains = {
   p2p_submit_requisition: ["p2p", "Requisition"],
   p2p_convert_requisition_to_po: ["p2p", "Requisition"],
   p2p_approve_po: ["p2p", "PurchaseOrder"],
+  p2p_send_po: ["p2p", "PurchaseOrder"],
   p2p_list_requisition_lines: ["p2p", "RequisitionLine"],
   p2p_find_requisition: ["p2p", "Requisition"],
   p2p_find_purchase_order: ["p2p", "PurchaseOrder"],
