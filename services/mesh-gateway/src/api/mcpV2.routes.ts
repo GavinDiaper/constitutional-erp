@@ -23,6 +23,18 @@ const proposalResultSchema = z.object({
   }).strict(),
   requiredTier: z.number().int().min(1).max(5)
 }).strict();
+const requisitionSubmissionProposalResultSchema = z.object({
+  status: z.literal("PROPOSED"),
+  approvalRequestId: z.string().uuid(),
+  preview: z.object({
+    tool: z.literal("p2p_submit_requisition"),
+    input: z.object({ requisitionId: z.string().min(1) }).strict(),
+    entityType: z.literal("Requisition"),
+    entityId: z.string().min(1),
+    state: z.literal("Draft")
+  }).strict(),
+  requiredTier: z.number().int().min(1).max(5)
+}).strict();
 const lookupInputSchema = z.object({
   text: z.string().min(1), limit: z.number().int().min(1).max(25).optional()
 }).strict();
@@ -249,7 +261,7 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
     }
     return result.data;
   }
-  if (invocation.functionName === "p2p_submit_requisition") {
+  if (invocation.functionName === "p2p_submit_requisition" && invocation.dryRun === true) {
     const parameters = requisitionSubmissionInputSchema.safeParse(invocation.input);
     const result = requisitionSubmissionResultSchema.safeParse(value);
     if (invocation.dryRun !== true || !parameters.success || !result.success ||
@@ -285,6 +297,14 @@ function validateResult(invocation: Invocation, actorId: string, value: unknown)
     if (!proposal.success || proposal.data.preview.input.assignmentId !== invocation.input.assignmentId ||
         proposal.data.preview.entityId !== proposal.data.preview.input.assignmentId) {
       throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid MCP proposal");
+    }
+    return proposal.data;
+  }
+  if (invocation.functionName === "p2p_submit_requisition" && invocation.dryRun !== true) {
+    const proposal = requisitionSubmissionProposalResultSchema.safeParse(value);
+    if (!proposal.success || proposal.data.preview.input.requisitionId !== invocation.input.requisitionId ||
+        proposal.data.preview.entityId !== proposal.data.preview.input.requisitionId) {
+      throw new HttpError(502, "invalid_foundation_response", "Foundation returned an invalid requisition submission proposal");
     }
     return proposal.data;
   }

@@ -14,6 +14,7 @@ import { createApprovedExecutionsRouter } from "./api/mcp/approvedExecutions.rou
 import { createMcpV2Router } from "./api/mcp/mcpV2.routes";
 import { createMcpRpcRouter } from "./api/mcp/mcpRpc.routes";
 import { executeApprovedAssignment } from "./api/mcp/assignmentExecution";
+import { executeApprovedRequisitionSubmission } from "./api/mcp/requisitionSubmissionExecution";
 import { eventRouter } from "./api/events.routes";
 import { queryRouter } from "./api/query.routes";
 import { navlogRouter } from "./api/navlog/navlog.routes";
@@ -92,7 +93,11 @@ export function createApp() {
   app.use("/api/v1/internal-trades", internalTradesRouter);
   app.use("/api/v1/timesheets", timesheetsRouter);
   app.use("/api/v1/mcp/approved-executions", createApprovedExecutionsRouter(
-    config, (handoff) => executeApprovedAssignment(config, mcpRegistry, handoff)
+    config, (handoff) => handoff.proposal.toolName === "h2r_activate_assignment"
+      ? executeApprovedAssignment(config, mcpRegistry, handoff)
+      : handoff.proposal.toolName === "p2p_submit_requisition"
+        ? executeApprovedRequisitionSubmission(config, mcpRegistry, handoff)
+        : Promise.reject(new Error("Approved MCP tool is not enabled"))
   ));
   app.use("/api/v1/mcp/v2", createMcpV2Router({ config, registry: mcpRegistry, invoke: invokeMcpTool }));
   app.use("/api/v1/mcp/rpc", createMcpRpcRouter({ config, registry: mcpRegistry, invoke: invokeMcpTool }));

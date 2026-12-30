@@ -57,14 +57,14 @@ export async function previewRequisitionSubmission(config: AppConfig, tool: McpT
   };
   const preview = { tool: tool.name, input: validated.data, entityType: "Requisition" as const, entityId: requisitionId,
     state: "Draft" as const, amount: context.amount, currency: context.currency ?? null };
-  const policyInput = { actorId, action: "submit", domain: "P2P", context };
-  const authority = parseAuthority(await postPolicy(config.authorityEngineUrl, config.authorityEngineApiKey, "authority", policyInput));
+  const authorityInput = { actorId, action: "approve", domain: "P2P", context };
+  const authority = parseAuthority(await postPolicy(config.authorityEngineUrl, config.authorityEngineApiKey, "authority", authorityInput));
   unchanged();
   if (!authority.allowed || authority.effectiveTier < 1 || authority.effectiveTier < authority.requiredTier) {
     return { status: "DRY_RUN" as const, availability: "BLOCKED_AUTHORITY" as const, executionEnabled: false as const, preview, authority };
   }
   const governance = parseGovernance(await postPolicy(config.governanceEngineUrl, config.governanceEngineApiKey, "governance",
-    { ...policyInput, authorityDecision: authority }));
+    { actorId, action: "p2p_requisition_approved", domain: "P2P", context, authorityDecision: authority }));
   unchanged();
   const blocked = governance.violations.length > 0 ||
     (!governance.allowed && !governance.requiresApproval && !governance.escalatedToTier);

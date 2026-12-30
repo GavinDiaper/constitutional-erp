@@ -25,8 +25,9 @@ const activationSchema = z.object({
   idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
 }).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
 const requisitionSubmissionSchema = z.object({
-  requisitionId: z.string().min(1), dryRun: z.literal(true)
-}).strict();
+  requisitionId: z.string().min(1), dryRun: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(200).refine((value) => value.trim().length > 0).optional()
+}).strict().refine((value) => value.dryRun === true || value.idempotencyKey !== undefined);
 const requisitionCreationSchema = z.object({
   department: z.string().min(1), currencyCode: z.string().regex(/^[A-Z]{3}$/),
   neededByDate: z.string().date(), legalEntityId: z.string().min(1),
@@ -182,8 +183,13 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             additionalProperties: false
           } : tool.name === "p2p_submit_requisition" ? {
             type: "object",
-            properties: { requisitionId: { type: "string", minLength: 1 }, dryRun: { const: true } },
-            required: ["requisitionId", "dryRun"],
+            properties: {
+              requisitionId: { type: "string", minLength: 1 },
+              dryRun: { type: "boolean" },
+              idempotencyKey: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }
+            },
+            required: ["requisitionId"],
+            anyOf: [{ properties: { dryRun: { const: true } }, required: ["dryRun"] }, { required: ["idempotencyKey"] }],
             additionalProperties: false
           } : tool.name === "p2p_get_requisition" ? {
             type: "object",
@@ -209,7 +215,7 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
             : tool.name === "p2p_create_requisition"
             ? "Create an authenticated requester's Draft requisition when policy allows, or preview with dryRun. Approval-required creation is not yet enabled."
             : tool.name === "p2p_submit_requisition"
-            ? "Preview requisition submission policy only. Submission and approval proposals are not enabled."
+            ? "Preview requisition submission or create an approval proposal. Use dryRun: true for preview or idempotencyKey for a proposal."
             : tool.name === "p2p_get_requisition"
             ? "Get a requisition's state, total, currency, needed-by date and version. Requester and line details are excluded."
             : tool.name === "p2p_list_requisition_lines"
@@ -362,10 +368,11 @@ export function createMcpRpcRouter(input: McpV2Dependencies) {
       } else if (tool.name === "p2p_submit_requisition") {
         const submission = requisitionSubmissionSchema.safeParse(call.data.arguments);
         if (!submission.success) {
-          res.json(error(id, -32602, "Requisition submission requires dryRun: true and a requisition ID"));
+          res.json(error(id, -32602, "Requisition submission requires a requisition ID and either dryRun: true or idempotencyKey"));
           return;
         }
-        invocation = { functionName: tool.name, input: { requisitionId: submission.data.requisitionId }, dryRun: true };
+        const { requisitionId, dryRun, idempotencyKey } = submission.data;
+        invocation = { functionName: tool.name, input: { requisitionId }, dryRun, idempotencyKey };
       } else {
         invocation = { functionName: tool.name, input: call.data.arguments };
       }

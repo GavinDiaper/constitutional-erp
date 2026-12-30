@@ -96,7 +96,7 @@ before(async () => {
     assert.equal(req.header("x-api-key"), "governance-test-key");
     governanceChecked.push(req.body as Record<string, unknown>);
     if (governanceMode === "redirect") return res.redirect(307, "/policy-redirect-target");
-    if (changeRequisitionDuringPolicy && req.body.action === "submit") {
+    if (changeRequisitionDuringPolicy && req.body.action === "p2p_requisition_approved") {
       db.prepare("UPDATE p2p_requisition SET total_amount = total_amount + 1 WHERE requisition_id = ?").run(changeRequisitionDuringPolicy);
     }
     if (governanceMode === "error") return res.status(503).json({ detail: "unavailable" });
@@ -1730,6 +1730,54 @@ test("requisition creation rolls back its record and event if provenance persist
   }
 });
 
+test("requisition submission creates an immutable proposal and remains Draft until approved", async () => {
+  const create = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_create_requisition",
+      input: { department: "Finance", currencyCode: "USD", neededByDate: "2027-01-01", legalEntityId: "LE-SEED-DEFAULT" },
+      idempotencyKey: "submission-parent"
+    });
+  assert.equal(create.status, 200, JSON.stringify(create.body));
+  const requisitionId = create.body.result.requisitionId as string;
+  const add = await request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send({
+      functionName: "p2p_add_requisition_line",
+      input: { requisitionId, expectedVersion: 1, description: "Item", quantity: 2, unitPrice: 25 },
+      idempotencyKey: "submission-line"
+    });
+  assert.equal(add.status, 200, JSON.stringify(add.body));
+  governanceMode = "approval";
+  eligibleApprovers = ["EMP-APPROVER"];
+  const body = { functionName: "p2p_submit_requisition", input: { requisitionId }, idempotencyKey: "submission-proposal" };
+  const invoke = () => request(meshApp).post("/mesh/mcp-v2/invoke").set("x-api-key", meshKey)
+    .set("Authorization", `Bearer ${token(employeeId)}`).send(body);
+  try {
+    checked = [];
+    governanceChecked = [];
+    const first = await invoke();
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.result.status, "PROPOSED");
+    assert.equal(first.body.result.preview.state, "Draft");
+    const approvalRequestId = first.body.result.approvalRequestId as string;
+    const retry = await invoke();
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal(retry.body.result.approvalRequestId, approvalRequestId);
+    assert.deepEqual(db.prepare("SELECT state, version FROM p2p_requisition WHERE requisition_id = ?").get(requisitionId),
+      { state: "Draft", version: 2 });
+    const stored = db.prepare("SELECT request_json, approval_request_id FROM mcp_proposal_request WHERE requester_id = ? AND idempotency_key = ?")
+      .get(employeeId, "submission-proposal") as { request_json: string; approval_request_id: string };
+    assert.equal(stored.approval_request_id, approvalRequestId);
+    const proposal = JSON.parse(stored.request_json);
+    assert.equal(proposal.proposal.toolName, "p2p_submit_requisition");
+    assert.equal(proposal.proposal.requesterId, employeeId);
+    assert.equal(proposal.proposal.entityId, requisitionId);
+    assert.equal(proposal.requiredTier >= 1, true);
+    assert.equal(governanceChecked[0].action, "p2p_requisition_approved");
+  } finally {
+    governanceMode = "allow";
+  }
+});
+
 test("requisition submission preview checks policy and never executes or creates a proposal", async () => {
   const { createRequisition } = await import("../src/domain/p2p/requisition/requisitionService");
   const { addRequisitionLine } = await import("../src/domain/p2p/requisition/requisitionLineService");
@@ -1749,11 +1797,11 @@ test("requisition submission preview checks policy and never executes or creates
     assert.equal(result.body.result.executionEnabled, false);
     assert.equal(result.body.result.preview.amount, 50);
     assert.equal(checked[1].actorId, employeeId);
-    assert.equal(checked[1].action, "submit");
+    assert.equal(checked[1].action, "approve");
     assert.equal(checked[1].domain, "P2P");
     assert.equal((checked[1].context as { requesterId: string; amount: number }).requesterId, employeeId);
     assert.equal((checked[1].context as { amount: number }).amount, 50);
-    assert.equal(governanceChecked[0].action, "submit");
+    assert.equal(governanceChecked[0].action, "p2p_requisition_approved");
     assert.deepEqual(governanceChecked[0].context, checked[1].context);
     const rpc = (args: unknown) => request(meshApp).post("/mesh/mcp-v2/rpc").set("x-api-key", meshKey)
       .set("Authorization", `Bearer ${token(employeeId)}`).set("MCP-Protocol-Version", "2025-06-18")
@@ -1762,7 +1810,7 @@ test("requisition submission preview checks policy and never executes or creates
     assert.equal(rpcResult.status, 200, JSON.stringify(rpcResult.body));
     assert.equal(rpcResult.body.result.structuredContent.executionEnabled, false);
     assert.equal((await rpc(body.input)).body.error.code, -32602);
-    assert.equal((await invoke({ ...body, dryRun: false, idempotencyKey: "not-enabled" })).status, 503);
+    assert.equal((await invoke({ ...body, dryRun: false, idempotencyKey: "not-enabled" })).status, 409);
     assert.equal((await invoke({ ...body, input: { ...body.input, amount: 0 } })).status, 400);
     assert.equal((await invoke(body, "EMP-1")).status, 409);
     const unverified = createRequisition({ requester: "EMP-1" });
@@ -3501,8 +3549,8 @@ test("stateless MCP protocol negotiates and exposes only reviewed tools through 
   assert.equal(requisitionAdd.inputSchema.properties.unitPrice.minimum, 0);
   assert.equal(requisitionAdd.inputSchema.additionalProperties, false);
   const requisitionSubmit = requisitionCatalog.body.result.tools.find((tool: { name: string }) => tool.name === "p2p_submit_requisition");
-  assert.deepEqual(requisitionSubmit.inputSchema.required, ["requisitionId", "dryRun"]);
-  assert.equal(requisitionSubmit.inputSchema.properties.dryRun.const, true);
+  assert.deepEqual(requisitionSubmit.inputSchema.required, ["requisitionId"]);
+  assert.equal(requisitionSubmit.inputSchema.properties.dryRun.type, "boolean");
   const purchaseOrderCatalog = await request(meshApp).post(`${endpoint}?domain=p2p&entity=purchase_order`)
     .set("x-api-key", meshKey).set("Authorization", `Bearer ${token("EMP-RPC")}`)
     .set("MCP-Protocol-Version", "2025-06-18").send({ jsonrpc: "2.0", id: 19, method: "tools/list" });

@@ -7,6 +7,7 @@ import { previewRequisitionSubmission } from "./requisitionPreview";
 import { createRequisitionForMcp } from "./requisitionCreate";
 import { addRequisitionLineForMcp } from "./requisitionAddLine";
 import { mutateRequisitionLineForMcp } from "./requisitionLineMutation";
+import { proposeRequisitionSubmission } from "./requisitionSubmissionProposal";
 import type { AppConfig } from "../../config/env";
 import type { EventActor } from "../../events/eventStore";
 import { HttpError } from "../../utils/errors";
@@ -212,9 +213,10 @@ export async function dispatchMcpV2(
     return { functionName, result };
   }
   if (functionName === "p2p_submit_requisition") {
-    if (dryRun !== true) throw new HttpError(503, "mcp_tool_not_ready", "Requisition submission execution is not enabled");
     await requireReadAccess(config, actorId, "P2P", "requisition");
-    return { functionName, result: await previewRequisitionSubmission(config, tool, toolInput, actorId) };
+    if (dryRun === true) return { functionName, result: await previewRequisitionSubmission(config, tool, toolInput, actorId) };
+    if (!idempotencyKey) throw new HttpError(400, "invalid_request", "An idempotency key is required");
+    return { functionName, result: await proposeRequisitionSubmission(config, tool, toolInput, actorId, idempotencyKey) };
   }
   if (functionName === "p2p_create_requisition") {
     await requireReadAccess(config, actorId, "P2P", "requisition");
